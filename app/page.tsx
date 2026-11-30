@@ -1,7 +1,8 @@
-"use client";
+﻿"use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import Image from "next/image";
+import * as XLSX from "xlsx";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 
 type Role = "bases" | "playeros" | "admin";
@@ -23,10 +24,10 @@ type Operario = { nombre: string; debe_cambiar_clave?: boolean };
 type Screen = "resumen" | "vales" | "usuarios";
 type ManagedUser = { id: string; codigo: string; nombre: string; email: string; debe_cambiar_clave: boolean; activo: boolean };
 
-const profileInfo: Record<Role, { title: string; description: string; initials: string }> = {
-  bases: { title: "Bases y Soluciones", description: "Emisión y seguimiento de vales", initials: "BS" },
-  playeros: { title: "Playeros", description: "Consulta y registro de cargas", initials: "PL" },
-  admin: { title: "Administración YPF", description: "Control e historial", initials: "AD" },
+const profileInfo: Record<Role, { title: string; description: string; initials: string; icon: "building" | "fuel" | "admin" }> = {
+  bases: { title: "Bases y Soluciones", description: "Emisión y seguimiento de vales", initials: "BS", icon: "building" },
+  playeros: { title: "Playeros", description: "Consulta y registro de cargas", initials: "PL", icon: "fuel" },
+  admin: { title: "Administración YPF", description: "Control e historial", initials: "AD", icon: "admin" },
 };
 
 const adminEmail = "maxudiaz14@gmail.com";
@@ -56,7 +57,7 @@ function errorMessage(error: unknown) {
   return "Ocurrió un error inesperado. Intentá nuevamente.";
 }
 
-function Icon({ name }: { name: "home" | "ticket" | "users" | "logout" | "search" | "fuel" | "clock" | "check" | "arrow" }) {
+function Icon({ name }: { name: "home" | "ticket" | "users" | "logout" | "search" | "fuel" | "clock" | "check" | "arrow" | "building" | "admin" | "download" }) {
   const paths: Record<typeof name, React.ReactNode> = {
     home: <><path d="m3 10 9-7 9 7"/><path d="M5 9v11h14V9M9 20v-7h6v7"/></>,
     ticket: <><path d="M4 5h16v4a3 3 0 0 0 0 6v4H4v-4a3 3 0 0 0 0-6z"/><path d="M9 9h6M9 15h6"/></>,
@@ -64,6 +65,9 @@ function Icon({ name }: { name: "home" | "ticket" | "users" | "logout" | "search
     logout: <><path d="M10 17l5-5-5-5M15 12H3"/><path d="M12 3h7a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-7"/></>,
     search: <><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></>,
     fuel: <><path d="M5 21V4a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v17M3 21h15M7 6h7v5H7zM16 8h2l3 3v6a2 2 0 0 1-4 0v-4"/></>,
+    building: <><path d="M3 21h18M5 21V5l7-3 7 3v16"/><path d="M9 8h1M14 8h1M9 12h1M14 12h1M10 21v-5h4v5"/></>,
+    admin: <><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="m9 12 2 2 4-4"/></>,
+    download: <><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/></>,
     clock: <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>,
     check: <path d="m5 12 4 4L19 6"/>,
     arrow: <><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></>,
@@ -127,7 +131,7 @@ export default function Home() {
           const { data, error } = await supabase.rpc("mi_operario");
           if (error) throw error;
           setOperario(data as Operario);
-          setNeedsPassword(Boolean((data as Operario).debe_cambiar_clave));
+          setNeedsPassword(Boolean((data as Operario).debe_cambiar_clave || session.user.user_metadata?.must_change_password));
           await enterRole("playeros");
         }
       } catch {
@@ -163,7 +167,7 @@ export default function Home() {
         const { data, error: profileError } = await supabase.rpc("mi_operario");
         if (profileError) throw profileError;
         setOperario(data as Operario);
-        setNeedsPassword(Boolean((data as Operario).debe_cambiar_clave));
+        setNeedsPassword(Boolean((data as Operario).debe_cambiar_clave || (await supabase.auth.getUser()).data.user?.user_metadata?.must_change_password));
         await enterRole("playeros");
       } else if (role === "admin") {
         const { error } = await supabase.auth.signInWithPassword({ email: adminEmail, password: credentials.password });
@@ -194,7 +198,7 @@ export default function Home() {
     }
     setBusy(true);
     try {
-      const { error } = await supabase.auth.updateUser({ password: credentials.newPassword });
+      const { error } = await supabase.auth.updateUser({ password: credentials.newPassword, data: { must_change_password: false } });
       if (error) throw error;
       const { error: resetFlagError } = await supabase.rpc("operario_marcar_clave_actualizada");
       if (resetFlagError) throw resetFlagError;
@@ -389,7 +393,7 @@ export default function Home() {
               <div className="profile-list">
                 {(["bases", "playeros", "admin"] as Role[]).map((item) => (
                   <button className="profile-option" key={item} onClick={() => { setRole(item); setNotice(null); }}>
-                    <span className={`profile-icon ${item}`}>{profileInfo[item].initials}</span>
+                    <span className={`profile-icon ${item}`}><Icon name={profileInfo[item].icon} /></span>
                     <span className="profile-copy"><strong>{profileInfo[item].title}</strong><small>{profileInfo[item].description}</small></span>
                     <Icon name="arrow" />
                   </button>
@@ -436,12 +440,10 @@ export default function Home() {
 
           {notice && <div className={`notice ${notice.type}`} role="status"><span>{notice.type === "success" ? "✓" : notice.type === "error" ? "!" : "i"}</span>{notice.text}<button aria-label="Cerrar mensaje" onClick={() => setNotice(null)}>×</button></div>}
 
-          {role === "playeros" && needsPassword ? (
-            <section className="content-card password-card"><div className="card-heading"><div className="heading-icon amber">◈</div><div><h2>Creá tu contraseña personal</h2><p>Es tu primer ingreso. Elegí una contraseña nueva para continuar.</p></div></div><form className="form-grid narrow" onSubmit={handlePasswordChange}><Field label="Nueva contraseña"><input type="password" minLength={8} autoComplete="new-password" value={credentials.newPassword} onChange={(e) => setCredentials({ ...credentials, newPassword: e.target.value })} required /></Field><Field label="Repetir contraseña"><input type="password" minLength={8} autoComplete="new-password" value={credentials.repeatPassword} onChange={(e) => setCredentials({ ...credentials, repeatPassword: e.target.value })} required /></Field><div className="form-actions"><button className="button button-primary" disabled={busy}>{busy ? "Guardando…" : "Guardar contraseña"}</button><button className="button button-quiet" type="button" onClick={signOut}>Cerrar sesión</button></div></form></section>
-          ) : role === "bases" ? (
+          {role === "playeros" && needsPassword ? null : role === "bases" ? (
             screen === "resumen" ? <BasesDashboard vales={vales} busy={busy} onCreate={createVale} onOpenList={() => { setScreen("vales"); setNotice(null); }} /> : <ValeList vales={filteredVales} query={query} setQuery={setQuery} onSelect={setSelectedVale} emptyText="Todavía no hay vales registrados." />
           ) : role === "admin" ? (
-            screen === "usuarios" ? <AdminUsers /> : screen === "resumen" ? <AdminDashboard vales={vales} onOpenList={() => { setScreen("vales"); setNotice(null); }} /> : <ValeList vales={filteredVales} query={query} setQuery={setQuery} onSelect={setSelectedVale} emptyText="No hay vales para mostrar." />
+            screen === "usuarios" ? <AdminUsers /> : screen === "resumen" ? <AdminDashboard vales={vales} onOpenList={() => { setScreen("vales"); setNotice(null); }} /> : <ValeList vales={filteredVales} exportVales={vales} query={query} setQuery={setQuery} onSelect={setSelectedVale} onExport={() => downloadLoadedValesExcel(vales)} emptyText="No hay vales para mostrar." isAdmin />
           ) : (
             <PlayerDashboard valeNumber={valeNumber} setValeNumber={setValeNumber} busy={busy} onSubmit={consultVale} result={resultVale} alreadyUsed={alreadyUsed} canLoad={Boolean(pendingVale) && !alreadyUsed} onLoad={() => setShowLoadConfirmation(true)} onReset={() => { setResultVale(null); setPendingVale(null); setShowLoadConfirmation(false); setValeNumber(""); setNotice(null); }} />
           )}
@@ -451,6 +453,7 @@ export default function Home() {
       {selectedVale && <ValeDetail vale={selectedVale} onClose={() => setSelectedVale(null)} />}
       {showLoadConfirmation && pendingVale && <LoadValeConfirmation vale={pendingVale} fallbackNumber={valeNumber} busy={busy} onCancel={() => setShowLoadConfirmation(false)} onConfirm={() => void loadVale()} />}
       {confirmation && <ConfirmationModal confirmation={confirmation} onClose={() => setConfirmation(null)} />}
+      {role === "playeros" && authenticated && needsPassword && <div className="overlay password-overlay"><section className="detail-modal user-form-modal password-change-modal" role="dialog" aria-modal="true" aria-labelledby="password-change-title"><div className="modal-heading"><div><span className="eyebrow">CAMBIO DE CONTRASEÑA OBLIGATORIO</span><h2 id="password-change-title">Creá tu contraseña personal</h2></div></div><p className="load-confirm-copy">Ingresaste con una clave temporal. Elegí una contraseña propia para continuar usando el sistema.</p><form className="user-form" onSubmit={handlePasswordChange}><Field label="Nueva contraseña"><input type="password" minLength={8} autoComplete="new-password" value={credentials.newPassword} onChange={(e) => setCredentials((current) => ({ ...current, newPassword: e.target.value }))} required /></Field><Field label="Repetir contraseña"><input type="password" minLength={8} autoComplete="new-password" value={credentials.repeatPassword} onChange={(e) => setCredentials((current) => ({ ...current, repeatPassword: e.target.value }))} required /></Field>{notice && <div className={`notice ${notice.type}`} role="status"><span>{notice.type === "success" ? "✓" : notice.type === "error" ? "!" : "i"}</span>{notice.text}</div>}<div className="load-confirm-actions"><button type="button" className="button button-quiet" onClick={signOut}>Cerrar sesión</button><button className="button button-primary" disabled={busy}>{busy ? "Guardando…" : "Guardar contraseña"}</button></div></form></section></div>}
     </div>
   );
 }
@@ -655,23 +658,24 @@ function BasesDashboard({ vales, busy, onCreate, onOpenList }: { vales: Vale[]; 
     <section className="content-card action-panel">
       <div className="card-heading"><div className="heading-icon blue"><Icon name="fuel" /></div><div><h2>¿Qué necesitás hacer?</h2><p>Elegí una acción para administrar los vales emitidos.</p></div></div>
       <div className="action-grid">
-        <button className="action-tile primary-tile" onClick={() => setShowForm((visible) => !visible)}><span className="tile-icon">?</span><span><strong>{showForm ? "Cerrar registro" : "Registrar nuevo vale"}</strong><small>Emit? un vale para un empleado</small></span><Icon name="arrow" /></button>
-        <button className="action-tile" onClick={onOpenList}><span className="tile-icon tile-icon-muted"><Icon name="ticket" /></span><span><strong>Ver vales registrados</strong><small>Busc? y revis? los vales emitidos</small></span><Icon name="arrow" /></button>
+        <button className="action-tile primary-tile" onClick={() => setShowForm(true)}><span className="tile-icon"><Icon name="ticket" /></span><span><strong>Registrar nuevo vale</strong><small>Emití un vale para un empleado</small></span><Icon name="arrow" /></button>
+        <button className="action-tile" onClick={onOpenList}><span className="tile-icon tile-icon-muted"><Icon name="ticket" /></span><span><strong>Ver vales registrados</strong><small>Buscá y revisá los vales emitidos</small></span><Icon name="arrow" /></button>
       </div>
     </section>
-    {showForm && <section className="content-card">
-      <div className="card-heading"><div className="heading-icon blue"><Icon name="ticket" /></div><div><h2>Registrar nuevo vale</h2><p>Complet? la informaci?n que figura en el vale de la empresa.</p></div></div>
+    {showForm && <div className="overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) setShowForm(false); }}><section className="detail-modal vale-form-modal" role="dialog" aria-modal="true" aria-labelledby="new-vale-title">
+      <div className="modal-heading"><div><span className="eyebrow">EMISIÓN DE VALES</span><h2 id="new-vale-title">Registrar nuevo vale</h2></div><button type="button" className="icon-button" onClick={() => { if (!busy) setShowForm(false); }} aria-label="Cerrar">×</button></div>
+      <p className="load-confirm-copy">Completá la información que figura en el vale de la empresa.</p>
       <form className="form-grid" onSubmit={(event) => { event.preventDefault(); void submitVale(event); }}>
-        <Field label="N?mero de vale"><input name="numero" placeholder="Ej. 008245" required /></Field>
+        <Field label="Número de vale"><input name="numero" placeholder="Ej. 008245" required /></Field>
         <Field label="Tipo de combustible"><select name="combustible" defaultValue="" required><option value="" disabled>Seleccionar combustible</option><option>Nafta Super</option><option>Infinia</option><option>Diesel 500</option><option>Infinia Diesel</option></select></Field>
         <Field label="Litros autorizados"><input name="litros" type="number" min="0.01" step="0.01" placeholder={tankFull ? "No se ingresan litros" : "Ej. 50"} value={tankFull ? "" : liters} onChange={(event) => setLiters(event.target.value)} disabled={tankFull} required={!tankFull} /></Field>
-        <label className="checkbox-field"><input name="tanque_lleno" type="checkbox" checked={tankFull} onChange={(event) => { setTankFull(event.target.checked); if (event.target.checked) setLiters(""); }}/><span className="checkbox-copy"><strong>Tanque lleno</strong><small>Marc&aacute; esta opci&oacute;n si el vale autoriza llenar el tanque.</small></span></label>
+        <label className="checkbox-field"><input name="tanque_lleno" type="checkbox" checked={tankFull} onChange={(event) => { setTankFull(event.target.checked); if (event.target.checked) setLiters(""); }}/><span className="checkbox-copy"><strong>Tanque lleno</strong><small>Marcá esta opción si el vale autoriza llenar el tanque.</small></span></label>
         <Field label="Patente"><input name="patente" placeholder="Ej. AB123CD" required /></Field>
-        <Field label="Veh&iacute;culo / modelo"><input name="vehiculo" placeholder="Ej. Toyota Hilux" /></Field>
+        <Field label="Vehículo / modelo"><input name="vehiculo" placeholder="Ej. Toyota Hilux" /></Field>
         <Field label="Conductor"><input name="conductor" placeholder="Nombre y apellido" required /></Field>
-        <div className="form-actions"><button className="button button-primary" disabled={busy}>{busy ? "Registrando..." : "Registrar vale"}</button><button className="button button-quiet" type="button" onClick={() => { setShowForm(false); setTankFull(false); setLiters(""); }}>Cancelar</button></div>
+        <div className="form-actions"><button className="button button-primary" disabled={busy}>{busy ? "Registrando…" : "Registrar vale"}</button><button className="button button-quiet" type="button" disabled={busy} onClick={() => { setShowForm(false); setTankFull(false); setLiters(""); }}>Cancelar</button></div>
       </form>
-    </section>}
+    </section></div>}
     {vales.length > 0 && <section className="content-card recent-card"><div className="section-heading"><div><h2>&Uacute;ltimos vales emitidos</h2><p>Una vista r&aacute;pida de la actividad reciente.</p></div><button className="text-button" onClick={onOpenList}>Ver todos <Icon name="arrow" /></button></div><div className="compact-list">{vales.slice(0, 4).map((vale, index) => <ValeRow key={`${vale.numero_vale}-${index}`} vale={vale} onClick={onOpenList} />)}</div></section>}
   </div>;
 }
@@ -698,10 +702,48 @@ function AdminDashboard({ vales, onOpenList }: { vales: Vale[]; onOpenList: () =
     <section className="content-card recent-card"><div className="section-heading"><div><h2>Actividad reciente</h2><p>Últimos vales emitidos en el sistema.</p></div><button className="text-button" onClick={onOpenList}>Abrir historial <Icon name="arrow" /></button></div>{recent.length ? <div className="compact-list">{recent.map((vale, index) => <ValeRow key={`${vale.numero_vale}-${index}`} vale={vale} onClick={onOpenList} />)}</div> : <EmptyState title="Todavía no hay actividad" description="Los vales aparecerán acá cuando se registren." />}</section></div>;
 }
 
-function ValeList({ vales, query, setQuery, onSelect, emptyText }: { vales: Vale[]; query: string; setQuery: (value: string) => void; onSelect: (vale: Vale) => void; emptyText: string }) {
-  return <section className="content-card list-card"><div className="section-heading list-heading"><div><h2>Todos los vales</h2><p>{vales.length} {vales.length === 1 ? "resultado" : "resultados"}</p></div><label className="search-box"><Icon name="search"/><input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar por vale, patente, conductor…" /></label></div>{vales.length ? <div className="vale-table-wrap"><table className="vale-table"><thead><tr><th>Número</th><th>Estado</th><th>Combustible</th><th>Patente</th><th>Conductor</th><th>Playero</th><th></th></tr></thead><tbody>{vales.map((vale, index) => <tr key={`${vale.numero_vale}-${index}`} onClick={() => onSelect(vale)}><td><strong>#{vale.numero_vale || "—"}</strong><small>{displayDate(vale.fecha_emision)}</small></td><td><StatusBadge status={vale.estado}/></td><td>{vale.tipo_combustible || "—"}<small>{litersLabel(vale)}</small></td><td>{vale.patente || "—"}</td><td>{vale.conductor || "—"}</td><td>{vale.playero || <span className="muted">Pendiente</span>}</td><td><button className="row-action" aria-label={`Ver vale ${vale.numero_vale}`}>•••</button></td></tr>)}</tbody></table></div> : <EmptyState title={query ? "Sin coincidencias" : "Sin vales para mostrar"} description={query ? "Probá con otro número, patente o nombre." : emptyText}/>}</section>;
+function isLoadedVale(vale: Vale) {
+  return vale.estado?.toLowerCase() === "utilizado" || Boolean(vale.playero) || Boolean(vale.fecha_carga);
 }
 
+function downloadLoadedValesExcel(vales: Vale[]) {
+  const loadedVales = vales.filter(isLoadedVale).sort((a, b) => new Date(b.fecha_carga || 0).getTime() - new Date(a.fecha_carga || 0).getTime());
+  const rows: (string | number)[][] = [
+    ["Historial de vales cargados por playeros"],
+    ["Generado el", new Date().toLocaleString("es-AR")],
+    [],
+    ["N\u00famero de vale", "Estado", "Tipo de combustible", "Litros autorizados", "Tanque lleno", "Patente", "Veh\u00edculo / modelo", "Conductor", "Playero", "Fecha de emisi\u00f3n", "Fecha de carga"],
+    ...loadedVales.map((vale) => [
+      vale.numero_vale ?? "",
+      vale.estado || "",
+      vale.tipo_combustible || "",
+      vale.tanque_lleno ? "Tanque lleno" : vale.litros_autorizados ?? "",
+      vale.tanque_lleno ? "S\u00ed" : "No",
+      vale.patente || "",
+      vale.vehiculo || "",
+      vale.conductor || "",
+      vale.playero || "",
+      vale.fecha_emision ? displayDate(vale.fecha_emision) : "",
+      vale.fecha_carga ? displayDate(vale.fecha_carga) : "",
+    ]),
+  ];
+  const worksheet = XLSX.utils.aoa_to_sheet(rows);
+  worksheet["!cols"] = [{ wch: 17 }, { wch: 15 }, { wch: 24 }, { wch: 20 }, { wch: 14 }, { wch: 14 }, { wch: 24 }, { wch: 26 }, { wch: 24 }, { wch: 22 }, { wch: 22 }];
+  worksheet["!autofilter"] = { ref: "A4:K" + (4 + loadedVales.length) };
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, "Vales cargados");
+  const now = new Date();
+  const dateStamp = String(now.getFullYear()) + String(now.getMonth() + 1).padStart(2, "0") + String(now.getDate()).padStart(2, "0");
+  XLSX.writeFile(workbook, "vales_cargados_" + dateStamp + ".xlsx");
+}
+
+function ValeList({ vales, exportVales, query, setQuery, onSelect, onExport, emptyText, isAdmin = false }: { vales: Vale[]; exportVales?: Vale[]; query: string; setQuery: (value: string) => void; onSelect: (vale: Vale) => void; onExport?: () => void; emptyText: string; isAdmin?: boolean }) {
+  const loadedCount = (exportVales || vales).filter(isLoadedVale).length;
+  return <section className="content-card list-card">
+    <div className="section-heading list-heading"><div><h2>Todos los vales</h2><p>{vales.length} {vales.length === 1 ? "resultado" : "resultados"}</p></div><div className="list-actions"><label className="search-box"><Icon name="search"/><input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar por vale, patente, conductor…" /></label>{isAdmin && <button type="button" className="button button-quiet export-excel-button" onClick={onExport} disabled={!loadedCount} title={loadedCount ? "Descargar todos los vales cargados" : "Todavía no hay vales cargados"}><Icon name="download"/>Descargar Excel{loadedCount ? " (" + loadedCount + ")" : ""}</button>}</div></div>
+    {vales.length ? <div className="vale-table-wrap"><table className="vale-table"><thead><tr><th>Número</th><th>Estado</th><th>Combustible</th><th>Patente</th><th>Conductor</th><th>Playero</th></tr></thead><tbody>{vales.map((vale, index) => <tr key={String(vale.numero_vale || "vale") + "-" + index} onClick={() => onSelect(vale)}><td><strong>#{vale.numero_vale || "—"}</strong><small>{displayDate(vale.fecha_emision)}</small></td><td><StatusBadge status={vale.estado}/></td><td>{vale.tipo_combustible || "—"}<small>{litersLabel(vale)}</small></td><td>{vale.patente || "—"}</td><td>{vale.conductor || "—"}</td><td>{vale.playero || <span className="muted">Pendiente</span>}</td></tr>)}</tbody></table></div> : <EmptyState title={query ? "Sin coincidencias" : "Sin vales para mostrar"} description={query ? "Probá con otro número, patente o nombre." : emptyText}/>}
+  </section>;
+}
 function ValeRow({ vale, onClick }: { vale: Vale; onClick: () => void }) {
   return <button className="vale-row" onClick={onClick}><span className="row-ticket"><Icon name="ticket" /></span><span className="row-main"><strong>Vale #{vale.numero_vale || "—"}</strong><small>{vale.tipo_combustible || "Combustible sin especificar"} · {vale.patente || "Sin patente"}</small></span><StatusBadge status={vale.estado}/><span className="row-date">{displayDate(vale.fecha_emision)}</span></button>;
 }
@@ -720,7 +762,7 @@ function PlayerDashboard({ valeNumber, setValeNumber, busy, onSubmit, result, al
   result: Vale | null; alreadyUsed: boolean; canLoad: boolean; onLoad: () => void; onReset: () => void;
 }) {
   return <div className="player-layout"><section className="content-card lookup-card"><div className="lookup-art"><div className="lookup-ring"><Icon name="ticket" /></div><span>YPF</span></div><div className="lookup-content"><span className="eyebrow">CONSULTA DE VALES</span><h2>Verificá un vale</h2><p>Ingresá el número que aparece en el comprobante para revisar sus datos antes de cargarlo.</p><form className="lookup-form" onSubmit={onSubmit}><Field label="Número de vale"><input value={valeNumber} onChange={(e) => setValeNumber(e.target.value)} placeholder="Ej. 008245" autoFocus required /></Field><button className="button button-primary" disabled={busy}>{busy ? "Consultando…" : "Consultar vale"}<Icon name="arrow" /></button></form></div></section>
-    {result && <section className="content-card result-card"><div className="section-heading"><div><span className="eyebrow">RESULTADO DE LA CONSULTA</span><h2>Vale #{result.numero_vale || valeNumber}</h2></div><StatusBadge status={alreadyUsed ? "utilizado" : result.estado}/></div><div className="detail-grid"><Detail label="Combustible" value={result.tipo_combustible}/><Detail label="Litros autorizados" value={litersLabel(result)}/><Detail label="Patente" value={result.patente}/><Detail label="Vehículo" value={result.vehiculo}/><Detail label="Conductor" value={result.conductor}/>{alreadyUsed && <><Detail label="Cargado por" value={result.playero}/><Detail label="Fecha de carga" value={displayDate(result.fecha_carga)}/></>}</div><div className={`result-callout ${alreadyUsed ? "warning" : "good"}`}><span>{alreadyUsed ? "!" : "✓"}</span><div><strong>{alreadyUsed ? "Este vale ya fue utilizado" : "Vale disponible para cargar"}</strong><small>{alreadyUsed ? "No se puede volver a registrar esta operación." : "Verificá que los datos coincidan con el comprobante presentado."}</small></div></div><div className="form-actions">{canLoad && <button className="button button-primary" onClick={onLoad} disabled={busy}>{busy ? "Registrando…" : "Confirmar y cargar vale"}<Icon name="check" /></button>}<button className="button button-quiet" onClick={onReset}>Nueva consulta</button></div></section>}
+    {result && <div className="overlay result-overlay"><section className="detail-modal result-modal" role="dialog" aria-modal="true" aria-labelledby="result-title"><div className="section-heading"><div><span className="eyebrow">RESULTADO DE LA CONSULTA</span><h2 id="result-title">Vale #{result.numero_vale || valeNumber}</h2></div><StatusBadge status={alreadyUsed ? "utilizado" : result.estado}/></div><div className="detail-grid"><Detail label="Combustible" value={result.tipo_combustible}/><Detail label="Litros autorizados" value={litersLabel(result)}/><Detail label="Patente" value={result.patente}/><Detail label="Vehículo" value={result.vehiculo}/><Detail label="Conductor" value={result.conductor}/>{alreadyUsed && <><Detail label="Cargado por" value={result.playero}/><Detail label="Fecha de carga" value={displayDate(result.fecha_carga)}/></>}</div><div className={`result-callout ${alreadyUsed ? "warning" : "good"}`}><span>{alreadyUsed ? "!" : "✓"}</span><div><strong>{alreadyUsed ? "Este vale ya fue utilizado" : "Vale disponible para cargar"}</strong><small>{alreadyUsed ? "No se puede volver a registrar esta operación." : "Verificá que los datos coincidan con el comprobante presentado."}</small></div></div><div className="form-actions">{canLoad && <button className="button button-primary" onClick={onLoad} disabled={busy}>{busy ? "Registrando…" : "Confirmar y cargar vale"}<Icon name="check" /></button>}<button className="button button-quiet" onClick={onReset}>{alreadyUsed ? "Cerrar" : "Nueva consulta"}</button></div></section></div>}
     <div className="tip-banner"><span>i</span><p>Antes de confirmar la carga, verificá la patente, el combustible y los litros autorizados.</p></div></div>;
 }
 
@@ -758,3 +800,6 @@ function ConfirmationModal({ confirmation, onClose }: { confirmation: Confirmati
   const failed = confirmation.kind === "error";
   return <div className="overlay confirmation-overlay" role="presentation"><section className={`confirmation-modal ${failed ? "failed" : ""}`} role="dialog" aria-modal="true" aria-labelledby="confirmation-title"><span className="confirmation-check">{failed ? "!" : <Icon name="check"/>}</span><span className="eyebrow">{failed ? "NO SE PUDO COMPLETAR" : "OPERACIÓN COMPLETADA"}</span><h2 id="confirmation-title">{confirmation.title}</h2><p>{confirmation.message}</p><div className="confirmation-detail">{confirmation.detail}</div><button className={`button ${failed ? "button-quiet" : "button-primary"} button-wide`} onClick={onClose}>{failed ? "Cerrar" : "Entendido"}</button></section></div>;
 }
+
+
+

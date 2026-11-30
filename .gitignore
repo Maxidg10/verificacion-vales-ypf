@@ -1,4 +1,4 @@
-# Dependencies
+﻿# Dependencies
 node_modules/
 
 # Next.js build output
@@ -10,6 +10,7 @@ dist/
 # Local environment files and secrets
 .env
 .env.*
+!.env.example
 .env.local
 .env.*.local
 

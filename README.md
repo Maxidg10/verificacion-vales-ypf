@@ -10,7 +10,7 @@ Modernizar la aplicación con **Next.js** y una experiencia de uso clara en escr
 
 La nueva interfaz usa Next.js App Router y conserva los servicios existentes de Supabase. La página principal contiene el selector de perfil y los paneles autenticados; los elementos visuales reutilizables y el cliente de Supabase están separados en módulos.
 
-Los archivos `index.html` y `app.js` de la versión anterior se mantienen temporalmente como referencia durante la migración. El proyecto Supabase y sus datos no se reemplazaron.
+La interfaz desplegada se sirve desde Next.js App Router. Los archivos HTML y JavaScript heredados se retiraron para evitar que Netlify los analice como entradas activas. El proyecto Supabase y sus datos no se reemplazaron.
 
 ### Perfiles
 
@@ -89,4 +89,4 @@ lib/
 1. Recorrer los tres flujos con credenciales reales de cada perfil y comprobar la integración con Supabase.
 2. Revisar la interfaz en los dispositivos y navegadores que usa el personal.
 3. Confirmar el despliegue y configurar allí las dos variables públicas de Supabase.
-4. Cuando la nueva versión esté aceptada, retirar `index.html` y `app.js`.
+4. Mantener la interfaz activa en Next.js App Router y desplegarla desde Netlify.

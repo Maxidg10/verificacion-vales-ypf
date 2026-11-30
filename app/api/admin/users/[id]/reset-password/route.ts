@@ -29,7 +29,15 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
   }
 
   const temporaryPassword = `${randomBytes(24).toString("base64url")}!A7`;
-  const { error: authError } = await auth.admin.auth.admin.updateUserById(id, { password: temporaryPassword });
+  const { data: authUser, error: userError } = await auth.admin.auth.admin.getUserById(id);
+  if (userError || !authUser.user) {
+    await auth.admin.from("operarios").update({ debe_cambiar_clave: profile.debe_cambiar_clave }).eq("auth_user_id", id);
+    return NextResponse.json({ error: userError?.message || "No se encontró el usuario de acceso." }, { status: 400 });
+  }
+  const { error: authError } = await auth.admin.auth.admin.updateUserById(id, {
+    password: temporaryPassword,
+    user_metadata: { ...authUser.user.user_metadata, must_change_password: true },
+  });
   if (authError) {
     await auth.admin.from("operarios").update({ debe_cambiar_clave: profile.debe_cambiar_clave }).eq("auth_user_id", id);
     return NextResponse.json({ error: authError.message }, { status: 400 });
