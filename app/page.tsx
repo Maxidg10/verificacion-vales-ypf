@@ -80,6 +80,7 @@ export default function Home() {
   const [role, setRole] = useState<Role | null>(null);
   const [authenticated, setAuthenticated] = useState(false);
   const [screen, setScreen] = useState<Screen>("resumen");
+  const [previousScreen, setPreviousScreen] = useState<Screen | null>(null);
   const [operario, setOperario] = useState<Operario | null>(null);
   const [needsPassword, setNeedsPassword] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -94,6 +95,26 @@ export default function Home() {
   const [resultVale, setResultVale] = useState<Vale | null>(null);
   const [alreadyUsed, setAlreadyUsed] = useState(false);
   const [credentials, setCredentials] = useState({ username: "", code: "", password: "", newPassword: "", repeatPassword: "" });
+
+  function navigateTo(nextScreen: Screen) {
+    if (nextScreen !== screen) setPreviousScreen(screen);
+    setScreen(nextScreen);
+    setNotice(null);
+  }
+
+  function goBack() {
+    if (role === "playeros" && resultVale) {
+      setResultVale(null);
+      setPendingVale(null);
+      setShowLoadConfirmation(false);
+      setValeNumber("");
+      setNotice(null);
+      return;
+    }
+    setScreen(previousScreen || "resumen");
+    setPreviousScreen(null);
+    setNotice(null);
+  }
 
   const loadBases = useCallback(async () => {
     const { data, error } = await supabase.rpc("bases_listar_vales");
@@ -111,6 +132,7 @@ export default function Home() {
     setRole(nextRole);
     setAuthenticated(true);
     setScreen("resumen");
+    setPreviousScreen(null);
     setNotice(null);
     setQuery("");
     if (nextRole === "bases") await loadBases();
@@ -221,6 +243,7 @@ export default function Home() {
     setRole(null);
     setAuthenticated(false);
     setScreen("resumen");
+    setPreviousScreen(null);
     setOperario(null);
     setNeedsPassword(false);
     setVales([]);
@@ -417,9 +440,9 @@ export default function Home() {
         <Brand compact />
         <div className="sidebar-label">ESPACIO DE TRABAJO</div>
         <nav className="side-nav" aria-label="Navegación principal">
-          <button className={screen === "resumen" ? "active" : ""} onClick={() => { setScreen("resumen"); setNotice(null); }}><Icon name="home" />Resumen</button>
-          {(role === "bases" || role === "admin") && <button className={screen === "vales" ? "active" : ""} onClick={() => { setScreen("vales"); setNotice(null); }}><Icon name="ticket" />{role === "admin" ? "Historial" : "Vales registrados"}</button>}
-          {role === "admin" && <button className={screen === "usuarios" ? "active" : ""} onClick={() => { setScreen("usuarios"); setNotice(null); }}><Icon name="users"/>Usuarios</button>}
+          <button className={screen === "resumen" ? "active" : ""} onClick={() => navigateTo("resumen")}><Icon name="home" />Resumen</button>
+          {(role === "bases" || role === "admin") && <button className={screen === "vales" ? "active" : ""} onClick={() => navigateTo("vales")}><Icon name="ticket" />{role === "admin" ? "Historial" : "Vales registrados"}</button>}
+          {role === "admin" && <button className={screen === "usuarios" ? "active" : ""} onClick={() => navigateTo("usuarios")}><Icon name="users"/>Usuarios</button>}
         </nav>
         <div className="sidebar-bottom">
           <div className="sidebar-help"><span className="help-dot" /><div><strong>Sistema operativo</strong><small>Conectado a Supabase</small></div></div>
@@ -429,8 +452,8 @@ export default function Home() {
 
       <div className="workspace">
         <header className="topbar">
-          <div className="breadcrumb"><span>YPF San Cristóbal</span><b>/</b><strong>{profileInfo[role].title}</strong></div>
-          <div className="topbar-right"><span className="live-status"><i />En línea</span><div className="user-chip"><span>{profileInfo[role].initials}</span><div><strong>{role === "playeros" ? operario?.nombre : profileInfo[role].title}</strong><small>{role === "playeros" ? "Playero" : "Acceso autorizado"}</small></div></div></div>
+          <div className="topbar-left">{(previousScreen || screen !== "resumen" || (role === "playeros" && resultVale)) && <button className="mobile-back" onClick={goBack} aria-label="Volver a la pestaña anterior"><span aria-hidden="true">←</span><span>Volver</span></button>}<div className="breadcrumb"><span>YPF San Cristóbal</span><b>/</b><strong>{profileInfo[role].title}</strong></div></div>
+          <div className="topbar-right"><span className="live-status"><i />En línea</span><div className="user-chip"><span>{profileInfo[role].initials}</span><div><strong>{role === "playeros" ? operario?.nombre : profileInfo[role].title}</strong><small>{role === "playeros" ? "Playero" : "Acceso autorizado"}</small></div></div><button className="mobile-logout" onClick={signOut} aria-label="Cerrar sesión" title="Cerrar sesión"><Icon name="logout" /></button></div>
         </header>
 
         <main className="main-content">
@@ -441,9 +464,9 @@ export default function Home() {
           {notice && <div className={`notice ${notice.type}`} role="status"><span>{notice.type === "success" ? "✓" : notice.type === "error" ? "!" : "i"}</span>{notice.text}<button aria-label="Cerrar mensaje" onClick={() => setNotice(null)}>×</button></div>}
 
           {role === "playeros" && needsPassword ? null : role === "bases" ? (
-            screen === "resumen" ? <BasesDashboard vales={vales} busy={busy} onCreate={createVale} onOpenList={() => { setScreen("vales"); setNotice(null); }} /> : <ValeList vales={filteredVales} query={query} setQuery={setQuery} onSelect={setSelectedVale} emptyText="Todavía no hay vales registrados." />
+            screen === "resumen" ? <BasesDashboard vales={vales} busy={busy} onCreate={createVale} onOpenList={() => navigateTo("vales")} /> : <ValeList vales={filteredVales} query={query} setQuery={setQuery} onSelect={setSelectedVale} emptyText="Todavía no hay vales registrados." />
           ) : role === "admin" ? (
-            screen === "usuarios" ? <AdminUsers /> : screen === "resumen" ? <AdminDashboard vales={vales} onOpenList={() => { setScreen("vales"); setNotice(null); }} /> : <ValeList vales={filteredVales} exportVales={vales} query={query} setQuery={setQuery} onSelect={setSelectedVale} onExport={() => downloadLoadedValesExcel(vales)} emptyText="No hay vales para mostrar." isAdmin />
+            screen === "usuarios" ? <AdminUsers /> : screen === "resumen" ? <AdminDashboard vales={vales} onOpenList={() => navigateTo("vales")} /> : <ValeList vales={filteredVales} exportVales={vales} query={query} setQuery={setQuery} onSelect={setSelectedVale} onExport={() => downloadLoadedValesExcel(vales)} emptyText="No hay vales para mostrar." isAdmin />
           ) : (
             <PlayerDashboard valeNumber={valeNumber} setValeNumber={setValeNumber} busy={busy} onSubmit={consultVale} result={resultVale} alreadyUsed={alreadyUsed} canLoad={Boolean(pendingVale) && !alreadyUsed} onLoad={() => setShowLoadConfirmation(true)} onReset={() => { setResultVale(null); setPendingVale(null); setShowLoadConfirmation(false); setValeNumber(""); setNotice(null); }} />
           )}
