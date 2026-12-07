@@ -12,6 +12,12 @@ export function getSupabaseBrowserClient() {
     throw new Error("Faltan las variables públicas de configuración de Supabase.");
   }
 
-  browserClient = createClient(url, key);
+  browserClient = createClient(url, key, {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true,
+    },
+  });
   return browserClient;
 }

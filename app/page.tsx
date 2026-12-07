@@ -6,7 +6,7 @@ import * as XLSX from "xlsx";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 
 type Role = "bases" | "playeros" | "admin";
-type Confirmation = { kind: "success" | "error"; title: string; message: string; detail: string };
+type Confirmation = { kind: "success" | "error"; title: string; message: string; detail: string; buttonLabel?: string };
 type Vale = {
   numero_vale?: string | number;
   tipo_combustible?: string;
@@ -21,13 +21,14 @@ type Vale = {
   fecha_carga?: string;
 };
 type Operario = { nombre: string; debe_cambiar_clave?: boolean };
-type Screen = "resumen" | "vales" | "usuarios";
+type PlayerProfile = { codigo: string; nombre: string };
+type Screen = "resumen" | "vales" | "usuarios" | "clave";
 type ManagedUser = { id: string; codigo: string; nombre: string; email: string; debe_cambiar_clave: boolean; activo: boolean };
 
 const profileInfo: Record<Role, { title: string; description: string; initials: string; icon: "building" | "fuel" | "admin" }> = {
   bases: { title: "Bases y Soluciones", description: "Emisión y seguimiento de vales", initials: "BS", icon: "building" },
-  playeros: { title: "Playeros", description: "Consulta y registro de cargas", initials: "PL", icon: "fuel" },
-  admin: { title: "Administración YPF", description: "Control e historial", initials: "AD", icon: "admin" },
+  playeros: { title: "Playeros", description: "Consulta y validación de vales", initials: "PL", icon: "fuel" },
+  admin: { title: "Administración YPF", description: "Gestión, seguimiento y control de vales", initials: "AD", icon: "admin" },
 };
 
 const adminEmail = "maxudiaz14@gmail.com";
@@ -36,7 +37,29 @@ const basesEmail = "maxudiaz14+basesysoluciones@gmail.com";
 function displayDate(value?: string) {
   if (!value) return "—";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("es-AR");
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("es-AR", {
+    timeZone: "America/Argentina/Buenos_Aires",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+}
+
+function buenosAiresDate(value?: string) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Argentina/Buenos_Aires",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const part = (type: string) => parts.find((item) => item.type === type)?.value || "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
 }
 
 function isTankFull(vale?: Vale | null) {
@@ -57,7 +80,7 @@ function errorMessage(error: unknown) {
   return "Ocurrió un error inesperado. Intentá nuevamente.";
 }
 
-function Icon({ name }: { name: "home" | "ticket" | "users" | "logout" | "search" | "fuel" | "clock" | "check" | "arrow" | "building" | "admin" | "download" }) {
+function Icon({ name }: { name: "home" | "ticket" | "users" | "logout" | "search" | "fuel" | "clock" | "check" | "arrow" | "building" | "admin" | "download" | "lock" }) {
   const paths: Record<typeof name, React.ReactNode> = {
     home: <><path d="m3 10 9-7 9 7"/><path d="M5 9v11h14V9M9 20v-7h6v7"/></>,
     ticket: <><path d="M4 5h16v4a3 3 0 0 0 0 6v4H4v-4a3 3 0 0 0 0-6z"/><path d="M9 9h6M9 15h6"/></>,
@@ -68,6 +91,7 @@ function Icon({ name }: { name: "home" | "ticket" | "users" | "logout" | "search
     building: <><path d="M3 21h18M5 21V5l7-3 7 3v16"/><path d="M9 8h1M14 8h1M9 12h1M14 12h1M10 21v-5h4v5"/></>,
     admin: <><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="m9 12 2 2 4-4"/></>,
     download: <><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/></>,
+    lock: <><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3M12 14v3"/></>,
     clock: <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>,
     check: <path d="m5 12 4 4L19 6"/>,
     arrow: <><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></>,
@@ -82,6 +106,10 @@ export default function Home() {
   const [screen, setScreen] = useState<Screen>("resumen");
   const [previousScreen, setPreviousScreen] = useState<Screen | null>(null);
   const [operario, setOperario] = useState<Operario | null>(null);
+  const [playerProfiles, setPlayerProfiles] = useState<PlayerProfile[]>([]);
+  const [playerProfilesLoading, setPlayerProfilesLoading] = useState(false);
+  const [playerProfilesError, setPlayerProfilesError] = useState("");
+  const [selectedPlayer, setSelectedPlayer] = useState<PlayerProfile | null>(null);
   const [needsPassword, setNeedsPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ type: "success" | "error" | "info"; text: string } | null>(null);
@@ -90,7 +118,6 @@ export default function Home() {
   const [query, setQuery] = useState("");
   const [selectedVale, setSelectedVale] = useState<Vale | null>(null);
   const [pendingVale, setPendingVale] = useState<Vale | null>(null);
-  const [showLoadConfirmation, setShowLoadConfirmation] = useState(false);
   const [valeNumber, setValeNumber] = useState("");
   const [resultVale, setResultVale] = useState<Vale | null>(null);
   const [alreadyUsed, setAlreadyUsed] = useState(false);
@@ -106,7 +133,6 @@ export default function Home() {
     if (role === "playeros" && resultVale) {
       setResultVale(null);
       setPendingVale(null);
-      setShowLoadConfirmation(false);
       setValeNumber("");
       setNotice(null);
       return;
@@ -123,8 +149,18 @@ export default function Home() {
   }, [supabase]);
 
   const loadAdmin = useCallback(async () => {
+    const { data: { session } } = await supabase.auth.getSession();
+    const response = await fetch("/api/admin/vales", {
+      headers: { Authorization: `Bearer ${session?.access_token || ""}` },
+      cache: "no-store",
+    });
+    const result = await response.json();
+    if (response.ok) {
+      setVales((result.vales || []) as Vale[]);
+      return;
+    }
     const { data, error } = await supabase.rpc("historial_vales_completo");
-    if (error) throw error;
+    if (error) throw new Error(result.error || errorMessage(error));
     setVales((data || []) as Vale[]);
   }, [supabase]);
 
@@ -135,8 +171,12 @@ export default function Home() {
     setPreviousScreen(null);
     setNotice(null);
     setQuery("");
-    if (nextRole === "bases") await loadBases();
-    if (nextRole === "admin") await loadAdmin();
+    try {
+      if (nextRole === "bases") await loadBases();
+      if (nextRole === "admin") await loadAdmin();
+    } catch (error) {
+      setNotice({ type: "error", text: `No se pudieron cargar los datos: ${errorMessage(error)}` });
+    }
   }, [loadAdmin, loadBases]);
 
   useEffect(() => {
@@ -167,6 +207,34 @@ export default function Home() {
     void restoreSession();
     return () => { active = false; };
   }, [enterRole, supabase]);
+
+  useEffect(() => {
+    if (role !== "playeros" || authenticated) return;
+    let active = true;
+    setPlayerProfilesLoading(true);
+    setPlayerProfilesError("");
+    void fetch("/api/playeros/perfiles", { cache: "no-store" })
+      .then(async (response) => {
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "No se pudo cargar la lista de playeros.");
+        if (active) setPlayerProfiles((result.perfiles || []) as PlayerProfile[]);
+      })
+      .catch((error) => {
+        if (active) setPlayerProfilesError(errorMessage(error));
+      })
+      .finally(() => {
+        if (active) setPlayerProfilesLoading(false);
+      });
+    return () => { active = false; };
+  }, [authenticated, role]);
+
+  useEffect(() => {
+    if (role !== "admin" || !authenticated) return;
+    const timer = window.setInterval(() => {
+      void loadAdmin().catch((error) => setNotice({ type: "error", text: `No se pudo actualizar el historial: ${errorMessage(error)}` }));
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [authenticated, loadAdmin, role]);
 
   async function handleLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -242,6 +310,7 @@ export default function Home() {
     await supabase.auth.signOut();
     setRole(null);
     setAuthenticated(false);
+    setSelectedPlayer(null);
     setScreen("resumen");
     setPreviousScreen(null);
     setOperario(null);
@@ -249,7 +318,6 @@ export default function Home() {
     setVales([]);
     setResultVale(null);
     setPendingVale(null);
-    setShowLoadConfirmation(false);
     setSelectedVale(null);
     setCredentials({ username: "", code: "", password: "", newPassword: "", repeatPassword: "" });
     setNotice(null);
@@ -339,21 +407,17 @@ export default function Home() {
       if (error) throw error;
       const result = data as (Vale & { utilizado?: boolean; existe?: boolean; no_encontrado?: boolean }) | null;
       const returnedNumber = result?.numero_vale;
-      if (!result || result.existe === false || result.no_encontrado === true || returnedNumber == null || String(returnedNumber).trim() === "" || !result.tipo_combustible?.trim()) {
-        setResultVale(null);
-        setPendingVale(null);
+      if (!result || result.existe === false || result.no_encontrado === true || returnedNumber == null || String(returnedNumber).trim() === "") {
+        const requestedNumber = valeNumber.trim().toUpperCase();
+        if (!requestedNumber) throw new Error("Ingresá el número del vale.");
+        setResultVale({ numero_vale: requestedNumber, estado: "disponible" });
+        setPendingVale({ numero_vale: requestedNumber, estado: "disponible" });
         setAlreadyUsed(false);
-        setConfirmation({
-          kind: "error",
-          title: "Vale no encontrado",
-          message: `No existe un vale registrado con el número ${valeNumber.trim().toUpperCase() || "ingresado"}.`,
-          detail: "Revisá el número del comprobante e intentá nuevamente.",
-        });
         return;
       }
-      setResultVale(result);
+      setResultVale({ numero_vale: returnedNumber, estado: result.utilizado ? "utilizado" : "disponible" });
       setAlreadyUsed(Boolean(result.utilizado));
-      if (!result.utilizado) setPendingVale(result);
+      setPendingVale(result.utilizado ? null : { numero_vale: returnedNumber, estado: "disponible" });
     } catch (error) {
       setNotice({ type: "error", text: `No se pudo consultar el vale: ${errorMessage(error)}` });
     } finally {
@@ -366,32 +430,28 @@ export default function Home() {
     setBusy(true);
     setNotice(null);
     try {
-      const { data, error } = await supabase.rpc("cargar_vale", {
-        p_numero_vale: valeNumber.trim().toUpperCase(),
-        p_playero: operario.nombre,
+      const { data: { session } } = await supabase.auth.getSession();
+      const response = await fetch("/api/playeros/vales", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${session?.access_token || ""}` },
+        body: JSON.stringify({ numero_vale: pendingVale.numero_vale }),
       });
-      if (error) throw error;
-      const result = data as { exito?: boolean; numero_vale?: string; playero?: string; fecha_carga?: string };
-      if (result.exito) {
-        setShowLoadConfirmation(false);
-      setResultVale((current) => ({ ...current, numero_vale: result.numero_vale || current?.numero_vale, playero: result.playero, estado: "utilizado", fecha_carga: result.fecha_carga }));
-        setAlreadyUsed(true);
-        setNotice({ type: "success", text: "Vale cargado correctamente." });
-        setConfirmation({
-          kind: "success",
-          title: "Carga registrada correctamente",
-          message: "La operación quedó registrada en el sistema.",
-          detail: `Vale #${result.numero_vale || valeNumber} · Playero: ${result.playero || operario.nombre}`,
-        });
-      } else {
-        setShowLoadConfirmation(false);
-        setAlreadyUsed(true);
-        setResultVale({ ...pendingVale, estado: "utilizado", playero: result.playero, fecha_carga: result.fecha_carga });
-        setNotice({ type: "error", text: "Este vale ya fue utilizado." });
-      }
+      const saved = await response.json();
+      if (!response.ok) throw new Error(saved.error || "No se pudo registrar el vale.");
+      setResultVale(null);
+      setAlreadyUsed(true);
+      setConfirmation({
+        kind: "success",
+        title: "Vale cargado correctamente",
+        message: `El vale #${saved.numero_vale} se registró como utilizado.`,
+        detail: `Playero: ${saved.playero} · ${displayDate(saved.fecha_carga)}`,
+        buttonLabel: "Volver",
+      });
+      setNotice(null);
       setPendingVale(null);
     } catch (error) {
-      setShowLoadConfirmation(false);
+      setResultVale(null);
+      setPendingVale(null);
       setNotice({ type: "error", text: `No se pudo cargar el vale: ${errorMessage(error)}` });
     } finally {
       setBusy(false);
@@ -401,7 +461,7 @@ export default function Home() {
   const filteredVales = useMemo(() => {
     const needle = query.trim().toLowerCase();
     if (!needle) return vales;
-    return vales.filter((vale) => [vale.numero_vale, vale.playero, vale.patente, vale.conductor, vale.tipo_combustible]
+    return vales.filter((vale) => [vale.numero_vale, vale.playero]
       .some((value) => String(value || "").toLowerCase().includes(needle)));
   }, [query, vales]);
 
@@ -412,10 +472,10 @@ export default function Home() {
           <Brand />
           {!role ? (
             <>
-              <div className="welcome-copy"><span className="eyebrow">PORTAL INTERNO</span><h1>Ingresar al sistema</h1><p>Elegí el área para continuar</p></div>
+              <div className="welcome-copy"><span className="eyebrow">PORTAL INTERNO</span><h1>Control de vales</h1><p>Seleccioná tu perfil para continuar.</p></div>
               <div className="profile-list">
-                {(["bases", "playeros", "admin"] as Role[]).map((item) => (
-                  <button className="profile-option" key={item} onClick={() => { setRole(item); setNotice(null); }}>
+                {(["playeros", "admin"] as Role[]).map((item) => (
+                  <button className="profile-option" key={item} onClick={() => { setRole(item); setSelectedPlayer(null); setNotice(null); }}>
                     <span className={`profile-icon ${item}`}><Icon name={profileInfo[item].icon} /></span>
                     <span className="profile-copy"><strong>{profileInfo[item].title}</strong><small>{profileInfo[item].description}</small></span>
                     <Icon name="arrow" />
@@ -430,8 +490,21 @@ export default function Home() {
     );
   }
 
+  if (role === "playeros" && !authenticated && !selectedPlayer) {
+    return <PlayerProfilePicker profiles={playerProfiles} loading={playerProfilesLoading} error={playerProfilesError} onSelect={(profile) => { setSelectedPlayer(profile); setCredentials((current) => ({ ...current, code: profile.codigo, password: "" })); setNotice(null); }} onBack={() => { setRole(null); setPlayerProfiles([]); setNotice(null); }} />;
+  }
+
   if (role && !authenticated) {
-    return <LoginCard role={role} credentials={credentials} setCredentials={setCredentials} notice={notice} busy={busy} onSubmit={handleLogin} onBack={() => { setRole(null); setNotice(null); setCredentials({ username: "", code: "", password: "", newPassword: "", repeatPassword: "" }); }} />;
+    return <LoginCard role={role} selectedPlayer={selectedPlayer} credentials={credentials} setCredentials={setCredentials} notice={notice} busy={busy} onSubmit={handleLogin} onBack={() => {
+      if (role === "playeros") {
+        setSelectedPlayer(null);
+        setCredentials((current) => ({ ...current, code: "", password: "" }));
+      } else {
+        setRole(null);
+        setCredentials({ username: "", code: "", password: "", newPassword: "", repeatPassword: "" });
+      }
+      setNotice(null);
+    }} />;
   }
 
   return (
@@ -443,6 +516,7 @@ export default function Home() {
           <button className={screen === "resumen" ? "active" : ""} onClick={() => navigateTo("resumen")}><Icon name="home" />Resumen</button>
           {(role === "bases" || role === "admin") && <button className={screen === "vales" ? "active" : ""} onClick={() => navigateTo("vales")}><Icon name="ticket" />{role === "admin" ? "Historial" : "Vales registrados"}</button>}
           {role === "admin" && <button className={screen === "usuarios" ? "active" : ""} onClick={() => navigateTo("usuarios")}><Icon name="users"/>Usuarios</button>}
+          {role === "admin" && <button className={screen === "clave" ? "active" : ""} onClick={() => navigateTo("clave")}><Icon name="lock"/>Contraseña</button>}
         </nav>
         <div className="sidebar-bottom">
           <div className="sidebar-help"><span className="help-dot" /><div><strong>Sistema operativo</strong><small>Conectado a Supabase</small></div></div>
@@ -457,8 +531,8 @@ export default function Home() {
         </header>
 
         <main className="main-content">
-          <div className="page-heading"><div><span className="eyebrow">{role === "admin" ? "CENTRO DE CONTROL" : "GESTIÓN OPERATIVA"}</span><h1>{screen === "usuarios" ? "Usuarios" : screen === "vales" ? (role === "admin" ? "Historial de vales" : "Vales registrados") : `Hola${role === "playeros" && operario ? `, ${operario.nombre}` : ""}`}</h1><p>{screen === "usuarios" ? "Administrá las cuentas y accesos de los operarios." : screen === "vales" ? "Consultá, filtrá y revisá el detalle de los vales." : "Todo lo que necesitás para gestionar las cargas, en un solo lugar."}</p></div>
-            {(role === "bases" || role === "admin") && <button className="button button-quiet refresh-button" onClick={() => void refreshVales()} disabled={busy}><span className={busy ? "spin" : ""}>↻</span>Actualizar</button>}
+          <div className="page-heading"><div><span className="eyebrow">{role === "admin" ? "CENTRO DE CONTROL" : "GESTIÓN OPERATIVA"}</span><h1>{screen === "usuarios" ? "Usuarios" : screen === "clave" ? "Cambiar contraseña" : screen === "vales" ? (role === "admin" ? "Historial de vales" : "Vales registrados") : `Hola${role === "playeros" && operario ? `, ${operario.nombre}` : ""}`}</h1><p>{screen === "usuarios" ? "Administrá las cuentas y accesos de los operarios." : screen === "clave" ? "Actualizá la contraseña de acceso a Administración YPF." : screen === "vales" ? "Consultá, filtrá y revisá el detalle de los vales." : "Todo lo que necesitás para gestionar las cargas, en un solo lugar."}</p></div>
+            {(role === "bases" || (role === "admin" && screen !== "usuarios" && screen !== "clave")) && <button className="button button-quiet refresh-button" onClick={() => void refreshVales()} disabled={busy}><span className={busy ? "spin" : ""}>↻</span>Actualizar</button>}
           </div>
 
           {notice && <div className={`notice ${notice.type}`} role="status"><span>{notice.type === "success" ? "✓" : notice.type === "error" ? "!" : "i"}</span>{notice.text}<button aria-label="Cerrar mensaje" onClick={() => setNotice(null)}>×</button></div>}
@@ -466,15 +540,14 @@ export default function Home() {
           {role === "playeros" && needsPassword ? null : role === "bases" ? (
             screen === "resumen" ? <BasesDashboard vales={vales} busy={busy} onCreate={createVale} onOpenList={() => navigateTo("vales")} /> : <ValeList vales={filteredVales} query={query} setQuery={setQuery} onSelect={setSelectedVale} emptyText="Todavía no hay vales registrados." />
           ) : role === "admin" ? (
-            screen === "usuarios" ? <AdminUsers /> : screen === "resumen" ? <AdminDashboard vales={vales} onOpenList={() => navigateTo("vales")} /> : <ValeList vales={filteredVales} exportVales={vales} query={query} setQuery={setQuery} onSelect={setSelectedVale} onExport={() => downloadLoadedValesExcel(vales)} emptyText="No hay vales para mostrar." isAdmin />
+            screen === "usuarios" ? <AdminUsers /> : screen === "clave" ? <AdminPasswordChange /> : screen === "resumen" ? <AdminDashboard vales={vales} onOpenList={() => navigateTo("vales")} /> : <AdminValeList vales={filteredVales} query={query} setQuery={setQuery} />
           ) : (
-            <PlayerDashboard valeNumber={valeNumber} setValeNumber={setValeNumber} busy={busy} onSubmit={consultVale} result={resultVale} alreadyUsed={alreadyUsed} canLoad={Boolean(pendingVale) && !alreadyUsed} onLoad={() => setShowLoadConfirmation(true)} onReset={() => { setResultVale(null); setPendingVale(null); setShowLoadConfirmation(false); setValeNumber(""); setNotice(null); }} />
+            <PlayerDashboard valeNumber={valeNumber} setValeNumber={setValeNumber} busy={busy} onSubmit={consultVale} result={resultVale} alreadyUsed={alreadyUsed} canLoad={Boolean(pendingVale) && !alreadyUsed} onLoad={() => void loadVale()} onReset={() => { setResultVale(null); setPendingVale(null); setValeNumber(""); setNotice(null); }} />
           )}
         </main>
         <footer className="page-footer"><span>Control de Vales</span><span>YPF San Cristóbal <b>·</b> Sistema interno</span></footer>
       </div>
       {selectedVale && <ValeDetail vale={selectedVale} onClose={() => setSelectedVale(null)} />}
-      {showLoadConfirmation && pendingVale && <LoadValeConfirmation vale={pendingVale} fallbackNumber={valeNumber} busy={busy} onCancel={() => setShowLoadConfirmation(false)} onConfirm={() => void loadVale()} />}
       {confirmation && <ConfirmationModal confirmation={confirmation} onClose={() => setConfirmation(null)} />}
       {role === "playeros" && authenticated && needsPassword && <div className="overlay password-overlay"><section className="detail-modal user-form-modal password-change-modal" role="dialog" aria-modal="true" aria-labelledby="password-change-title"><div className="modal-heading"><div><span className="eyebrow">CAMBIO DE CONTRASEÑA OBLIGATORIO</span><h2 id="password-change-title">Creá tu contraseña personal</h2></div></div><p className="load-confirm-copy">Ingresaste con una clave temporal. Elegí una contraseña propia para continuar usando el sistema.</p><form className="user-form" onSubmit={handlePasswordChange}><Field label="Nueva contraseña"><input type="password" minLength={8} autoComplete="new-password" value={credentials.newPassword} onChange={(e) => setCredentials((current) => ({ ...current, newPassword: e.target.value }))} required /></Field><Field label="Repetir contraseña"><input type="password" minLength={8} autoComplete="new-password" value={credentials.repeatPassword} onChange={(e) => setCredentials((current) => ({ ...current, repeatPassword: e.target.value }))} required /></Field>{notice && <div className={`notice ${notice.type}`} role="status"><span>{notice.type === "success" ? "✓" : notice.type === "error" ? "!" : "i"}</span>{notice.text}</div>}<div className="load-confirm-actions"><button type="button" className="button button-quiet" onClick={signOut}>Cerrar sesión</button><button className="button button-primary" disabled={busy}>{busy ? "Guardando…" : "Guardar contraseña"}</button></div></form></section></div>}
     </div>
@@ -483,6 +556,56 @@ export default function Home() {
 
 function Brand({ compact = false }: { compact?: boolean }) {
   return <div className={`brand ${compact ? "compact" : ""}`}><Image src="/ypf_logo.jpg" alt="YPF" width={44} height={44} className="brand-mark" priority /><div><strong>Control de vales</strong><small>San Cristóbal</small></div></div>;
+}
+
+function AdminPasswordChange() {
+  const supabase = useMemo(() => getSupabaseBrowserClient(), []);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [repeatPassword, setRepeatPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setNotice(null);
+    if (newPassword.length < 8) {
+      setNotice({ type: "error", text: "La nueva contraseña debe tener al menos 8 caracteres." });
+      return;
+    }
+    if (newPassword !== repeatPassword) {
+      setNotice({ type: "error", text: "Las nuevas contraseñas no coinciden." });
+      return;
+    }
+    if (newPassword === currentPassword) {
+      setNotice({ type: "error", text: "La nueva contraseña debe ser distinta de la actual." });
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const { error: verifyError } = await supabase.auth.signInWithPassword({ email: adminEmail, password: currentPassword });
+      if (verifyError) throw new Error("La contraseña actual no es correcta.");
+      const { error: updateError } = await supabase.auth.updateUser({ password: newPassword });
+      if (updateError) throw updateError;
+      setCurrentPassword("");
+      setNewPassword("");
+      setRepeatPassword("");
+      setNotice({ type: "success", text: "La contraseña de Administración YPF se actualizó correctamente." });
+    } catch (error) {
+      setNotice({ type: "error", text: errorMessage(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className="content-card password-card"><div className="card-heading"><span className="heading-icon blue"><Icon name="lock" /></span><div><h2>Cambiar contraseña</h2><p>Confirmá tu contraseña actual y elegí una nueva.</p></div></div><form className="password-form" onSubmit={submit}>
+    <Field label="Contraseña actual"><input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required /></Field>
+    <Field label="Nueva contraseña"><input type="password" autoComplete="new-password" minLength={8} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required /></Field>
+    <Field label="Repetir nueva contraseña"><input type="password" autoComplete="new-password" minLength={8} value={repeatPassword} onChange={(event) => setRepeatPassword(event.target.value)} required /></Field>
+    {notice && <div className={`notice ${notice.type}`} role="status"><span>{notice.type === "success" ? "✓" : "!"}</span>{notice.text}</div>}
+    <button className="button button-primary" disabled={busy}>{busy ? "Guardando…" : "Guardar contraseña"}</button>
+  </form></section>;
 }
 
 function AdminUsers() {
@@ -630,8 +753,26 @@ function AdminUsers() {
   </div>;
 }
 
-function LoginCard({ role, credentials, setCredentials, notice, busy, onSubmit, onBack }: {
+function PlayerProfilePicker({ profiles, loading, error, onSelect, onBack }: {
+  profiles: PlayerProfile[];
+  loading: boolean;
+  error: string;
+  onSelect: (profile: PlayerProfile) => void;
+  onBack: () => void;
+}) {
+  return <main className="login-page"><section className="login-card player-picker-card">
+    <Brand />
+    <button className="back-link" onClick={onBack}>← Volver a perfiles</button>
+    <div className="welcome-copy"><span className="eyebrow">ACCESO DE PLAYERO</span><h1>Elegí tu perfil</h1><p>Seleccioná tu nombre para continuar.</p></div>
+    {error && <div className="notice error" role="alert"><span>!</span>{error}</div>}
+    {loading ? <div className="users-loading">Cargando playeros…</div> : profiles.length ? <div className="player-profile-grid">{profiles.map((profile) => <button className="player-profile-card" key={profile.codigo} onClick={() => onSelect(profile)}><strong>{profile.nombre}</strong></button>)}</div> : !error ? <EmptyState title="No hay playeros habilitados" description="Administración puede revisar los perfiles de operarios." /> : null}
+    <p className="login-footnote">YPF · San Cristóbal <span>•</span> Acceso exclusivo</p>
+  </section></main>;
+}
+
+function LoginCard({ role, selectedPlayer, credentials, setCredentials, notice, busy, onSubmit, onBack }: {
   role: Role;
+  selectedPlayer: PlayerProfile | null;
   credentials: { username: string; code: string; password: string; newPassword: string; repeatPassword: string };
   setCredentials: React.Dispatch<React.SetStateAction<{ username: string; code: string; password: string; newPassword: string; repeatPassword: string }>>;
   notice: { type: "success" | "error" | "info"; text: string } | null;
@@ -640,11 +781,11 @@ function LoginCard({ role, credentials, setCredentials, notice, busy, onSubmit, 
   onBack: () => void;
 }) {
   const info = profileInfo[role];
-  return <main className="login-page"><section className="login-card"><Brand /><button className="back-link" onClick={onBack}>← Volver a áreas</button><div className="welcome-copy"><span className="eyebrow">ACCESO SEGURO</span><h1>{info.title}</h1><p>{info.description}</p></div>
+  return <main className="login-page"><section className="login-card"><Brand /><button className="back-link" onClick={onBack}>{role === "playeros" ? "← Elegir otro playero" : "← Volver a perfiles"}</button><div className="welcome-copy"><span className="eyebrow">ACCESO SEGURO</span><h1>{role === "playeros" && selectedPlayer ? selectedPlayer.nombre : info.title}</h1><p>{role === "playeros" ? "Ingresá tu contraseña para continuar." : info.description}</p></div>
     {notice && <div className={`notice ${notice.type}`} role="alert"><span>!</span>{notice.text}</div>}
     <form className="login-form" onSubmit={onSubmit}>
       {role === "bases" && <Field label="Usuario"><input autoComplete="username" value={credentials.username} onChange={(e) => setCredentials((current) => ({ ...current, username: e.target.value }))} placeholder="basesysoluciones" required /></Field>}
-      {role === "playeros" && <Field label="Código de playero"><input autoComplete="username" value={credentials.code} onChange={(e) => setCredentials((current) => ({ ...current, code: e.target.value }))} placeholder="Ingresá tu código" required /></Field>}
+      {role === "playeros" && !selectedPlayer && <Field label="Código de playero"><input autoComplete="username" value={credentials.code} onChange={(e) => setCredentials((current) => ({ ...current, code: e.target.value }))} placeholder="Ingresá tu código" required /></Field>}
       <Field label="Contraseña"><input type="password" autoComplete="current-password" value={credentials.password} onChange={(e) => setCredentials((current) => ({ ...current, password: e.target.value }))} placeholder="Ingresá tu contraseña" required /></Field>
       <button className="button button-primary button-wide" disabled={busy}>{busy ? "Verificando…" : "Ingresar"}<Icon name="arrow" /></button>
     </form><p className="login-footnote">YPF · San Cristóbal <span>•</span> Acceso exclusivo</p></section></main>;
@@ -654,8 +795,8 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   return <label className="field"><span>{label}</span>{children}</label>;
 }
 
-function StatCard({ label, value, tone, icon }: { label: string; value: number; tone: string; icon: "ticket" | "clock" | "check" }) {
-  return <article className="stat-card"><div className={`stat-icon ${tone}`}><Icon name={icon} /></div><span>{label}</span><strong>{value}</strong><small>vales en el sistema</small></article>;
+function StatCard({ label, value, tone, icon, hint = "vales en el sistema" }: { label: string; value: number; tone: string; icon: "ticket" | "clock" | "check"; hint?: string }) {
+  return <article className="stat-card"><div className={`stat-icon ${tone}`}><Icon name={icon} /></div><span>{label}</span><strong>{value}</strong><small>{hint}</small></article>;
 }
 
 function BasesDashboard({ vales, busy, onCreate, onOpenList }: { vales: Vale[]; busy: boolean; onCreate: (event: FormEvent<HTMLFormElement>) => Promise<boolean>; onOpenList: () => void }) {
@@ -703,26 +844,50 @@ function BasesDashboard({ vales, busy, onCreate, onOpenList }: { vales: Vale[]; 
   </div>;
 }
 function AdminDashboard({ vales, onOpenList }: { vales: Vale[]; onOpenList: () => void }) {
-  const recent = [...vales].sort((a, b) => new Date(b.fecha_emision || 0).getTime() - new Date(a.fecha_emision || 0).getTime()).slice(0, 5);
-  const litersByFuel = vales.reduce<Record<string, { liters: number; count: number; unquantified: number }>>((groups, vale) => {
-    if (vale.estado !== "utilizado") return groups;
-    const fuel = vale.tipo_combustible?.trim() || "Sin especificar";
-    const current = groups[fuel] || { liters: 0, count: 0, unquantified: 0 };
-    groups[fuel] = {
-      liters: current.liters + Number(vale.litros_autorizados || 0),
-      count: current.count + 1,
-      unquantified: current.unquantified + (vale.litros_autorizados == null ? 1 : 0),
-    };
-    return groups;
-  }, {});
-  const fuelRows = Object.entries(litersByFuel).sort((a, b) => b[1].liters - a[1].liters);
-  const formatLiters = (liters: number) => new Intl.NumberFormat("es-AR", { maximumFractionDigits: 2 }).format(liters);
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const mondayOffset = (now.getDay() + 6) % 7;
+  const weekStart = new Date(today);
+  weekStart.setDate(today.getDate() - mondayOffset);
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+  const countLoadedSince = (start: Date) => vales.filter((vale) => {
+    if (!isLoadedVale(vale) || !vale.fecha_carga) return false;
+    const loadedAt = new Date(vale.fecha_carga);
+    return !Number.isNaN(loadedAt.getTime()) && loadedAt >= start && loadedAt <= now;
+  }).length;
+  const recent = [...vales]
+    .sort((a, b) => new Date(b.fecha_carga || b.fecha_emision || 0).getTime() - new Date(a.fecha_carga || a.fecha_emision || 0).getTime())
+    .slice(0, 5);
 
-  return <div className="dashboard-stack"><div className="stats-grid"><StatCard label="Total de vales" value={vales.length} tone="blue" icon="ticket"/><StatCard label="Disponibles" value={vales.filter((vale) => vale.estado === "disponible").length} tone="green" icon="check"/><StatCard label="Utilizados" value={vales.filter((vale) => vale.estado === "utilizado").length} tone="violet" icon="clock"/></div>
-    <section className="content-card fuel-breakdown"><div className="section-heading"><div><h2>Litros cargados por combustible</h2><p>Totales de vales utilizados, agrupados por tipo de combustible.</p></div><span className="fuel-period">ACUMULADO</span></div>
-      {fuelRows.length ? <div className="fuel-grid">{fuelRows.map(([fuel, summary]) => <article className="fuel-card" key={fuel}><span className="fuel-card-icon"><Icon name="fuel"/></span><div className="fuel-card-copy"><strong>{fuel}</strong><small>{summary.count} {summary.count === 1 ? "vale cargado" : "vales cargados"}{summary.unquantified > 0 ? ` · ${summary.unquantified} sin litros informados` : ""}</small></div><div className="fuel-card-total"><strong>{summary.liters > 0 ? formatLiters(summary.liters) : summary.unquantified > 0 ? "—" : "0"}</strong><small>litros informados</small></div></article>)}</div> : <EmptyState title="Todavía no hay litros cargados" description="Los totales aparecerán cuando se registren vales como utilizados."/>}
+  return <div className="dashboard-stack">
+    <div className="stats-grid">
+      <StatCard label="Cargas de hoy" value={countLoadedSince(today)} tone="blue" icon="ticket" hint="vales cargados" />
+      <StatCard label="Cargas esta semana" value={countLoadedSince(weekStart)} tone="green" icon="check" hint="desde el lunes" />
+      <StatCard label="Cargas este mes" value={countLoadedSince(monthStart)} tone="violet" icon="clock" hint="desde el día 1" />
+    </div>
+    <section className="content-card recent-card">
+      <div className="section-heading"><div><h2>Historial de vales</h2><p>Número, disponibilidad, playero y fecha de carga.</p></div><button className="text-button" onClick={onOpenList}>Ver historial <Icon name="arrow" /></button></div>
+      {recent.length ? <AdminValeRows vales={recent} /> : <EmptyState title="Todavía no hay vales" description="Los números aparecerán acá cuando se registren." />}
     </section>
-    <section className="content-card recent-card"><div className="section-heading"><div><h2>Actividad reciente</h2><p>Últimos vales emitidos en el sistema.</p></div><button className="text-button" onClick={onOpenList}>Abrir historial <Icon name="arrow" /></button></div>{recent.length ? <div className="compact-list">{recent.map((vale, index) => <ValeRow key={`${vale.numero_vale}-${index}`} vale={vale} onClick={onOpenList} />)}</div> : <EmptyState title="Todavía no hay actividad" description="Los vales aparecerán acá cuando se registren." />}</section></div>;
+  </div>;
+}
+
+function AdminValeList({ vales, query, setQuery }: { vales: Vale[]; query: string; setQuery: (value: string) => void }) {
+  const [dateFilter, setDateFilter] = useState("");
+  const visibleVales = dateFilter
+    ? vales.filter((vale) => buenosAiresDate(vale.fecha_carga) === dateFilter)
+    : vales;
+
+  return <section className="content-card list-card">
+    <div className="section-heading list-heading"><div><h2>Historial de vales</h2><p>{visibleVales.length} {visibleVales.length === 1 ? "resultado" : "resultados"}</p></div><div className="history-filters"><label className="search-box"><Icon name="search" /><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Número o nombre de playero…" /></label><label className="date-search"><span>Fecha de carga</span><input aria-label="Filtrar por fecha de carga" type="date" value={dateFilter} onChange={(event) => setDateFilter(event.target.value)} /></label></div></div>
+    {visibleVales.length ? <AdminValeRows vales={visibleVales} /> : <EmptyState title={query || dateFilter ? "Sin coincidencias" : "Todavía no hay vales"} description={query || dateFilter ? "Probá con otro número, playero o fecha de carga." : "Los números aparecerán acá cuando se registren."} />}
+  </section>;
+}
+
+function AdminValeRows({ vales }: { vales: Vale[] }) {
+  return <div className="vale-table-wrap"><table className="vale-table"><thead><tr><th>Número de vale</th><th>Disponibilidad</th><th>Playero</th><th>Fecha y hora</th></tr></thead><tbody>
+    {vales.map((vale, index) => <tr key={`${vale.numero_vale || "vale"}-${index}`}><td><strong>#{vale.numero_vale || "—"}</strong></td><td><StatusBadge status={vale.estado} /></td><td>{vale.playero || <span className="muted">—</span>}</td><td>{displayDate(vale.fecha_carga)}</td></tr>)}
+  </tbody></table></div>;
 }
 
 function isLoadedVale(vale: Vale) {
@@ -784,9 +949,13 @@ function PlayerDashboard({ valeNumber, setValeNumber, busy, onSubmit, result, al
   valeNumber: string; setValeNumber: (value: string) => void; busy: boolean; onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   result: Vale | null; alreadyUsed: boolean; canLoad: boolean; onLoad: () => void; onReset: () => void;
 }) {
-  return <div className="player-layout"><section className="content-card lookup-card"><div className="lookup-art"><div className="lookup-ring"><Icon name="ticket" /></div><span>YPF</span></div><div className="lookup-content"><span className="eyebrow">CONSULTA DE VALES</span><h2>Verificá un vale</h2><p>Ingresá el número que aparece en el comprobante para revisar sus datos antes de cargarlo.</p><form className="lookup-form" onSubmit={onSubmit}><Field label="Número de vale"><input value={valeNumber} onChange={(e) => setValeNumber(e.target.value)} placeholder="Ej. 008245" autoFocus required /></Field><button className="button button-primary" disabled={busy}>{busy ? "Consultando…" : "Consultar vale"}<Icon name="arrow" /></button></form></div></section>
-    {result && <div className="overlay result-overlay"><section className="detail-modal result-modal" role="dialog" aria-modal="true" aria-labelledby="result-title"><div className="section-heading"><div><span className="eyebrow">RESULTADO DE LA CONSULTA</span><h2 id="result-title">Vale #{result.numero_vale || valeNumber}</h2></div><StatusBadge status={alreadyUsed ? "utilizado" : result.estado}/></div><div className="detail-grid"><Detail label="Combustible" value={result.tipo_combustible}/><Detail label="Litros autorizados" value={litersLabel(result)}/><Detail label="Patente" value={result.patente}/><Detail label="Vehículo" value={result.vehiculo}/><Detail label="Conductor" value={result.conductor}/>{alreadyUsed && <><Detail label="Cargado por" value={result.playero}/><Detail label="Fecha de carga" value={displayDate(result.fecha_carga)}/></>}</div><div className={`result-callout ${alreadyUsed ? "warning" : "good"}`}><span>{alreadyUsed ? "!" : "✓"}</span><div><strong>{alreadyUsed ? "Este vale ya fue utilizado" : "Vale disponible para cargar"}</strong><small>{alreadyUsed ? "No se puede volver a registrar esta operación." : "Verificá que los datos coincidan con el comprobante presentado."}</small></div></div><div className="form-actions">{canLoad && <button className="button button-primary" onClick={onLoad} disabled={busy}>{busy ? "Registrando…" : "Confirmar y cargar vale"}<Icon name="check" /></button>}<button className="button button-quiet" onClick={onReset}>{alreadyUsed ? "Cerrar" : "Nueva consulta"}</button></div></section></div>}
-    <div className="tip-banner"><span>i</span><p>Antes de confirmar la carga, verificá la patente, el combustible y los litros autorizados.</p></div></div>;
+  return <div className="player-layout"><section className="content-card lookup-card"><div className="lookup-art"><div className="lookup-ring"><Icon name="ticket" /></div><span>YPF</span></div><div className="lookup-content"><span className="eyebrow">CONSULTA DE VALES</span><h2>Verificá un vale</h2><p>Ingresá el número que aparece en el comprobante para consultar su estado.</p><form className="lookup-form" onSubmit={onSubmit}><Field label="Número de vale"><input value={valeNumber} onChange={(e) => setValeNumber(e.target.value)} placeholder="Ej. 008245" autoFocus required /></Field><button className="button button-primary" disabled={busy}>{busy ? "Consultando…" : "Consultar estado"}<Icon name="arrow" /></button></form></div></section>
+    {result && <div className="overlay result-overlay"><section className="detail-modal result-modal" role="dialog" aria-modal="true" aria-labelledby="result-title">
+      <div className="result-query-head"><span className="eyebrow">RESULTADO DE LA CONSULTA</span><h2 id="result-title">Vale #{result.numero_vale || valeNumber}</h2><StatusBadge status={alreadyUsed ? "utilizado" : result.estado}/></div>
+      <div className={`result-callout ${alreadyUsed ? "warning" : "good"}`}><span>{alreadyUsed ? "!" : "✓"}</span><div><strong>{alreadyUsed ? "Este vale ya fue utilizado" : "Este vale está disponible"}</strong><small>{alreadyUsed ? "El número consultado ya fue utilizado." : "Confirmá para registrar la carga a tu nombre."}</small></div></div>
+      <div className="form-actions result-modal-actions">{canLoad && <button className="button button-primary" onClick={onLoad} disabled={busy}>{busy ? "Cargando…" : "Cargar vale"}</button>}<button className="button button-quiet" onClick={onReset}>{alreadyUsed ? "Cerrar" : "Volver"}</button></div>
+    </section></div>}
+    <div className="tip-banner"><span>i</span><p>La consulta muestra únicamente si el número existe y si está disponible o ya fue utilizado.</p></div></div>;
 }
 
 function Detail({ label, value }: { label: string; value?: string | number }) {
@@ -797,31 +966,9 @@ function ValeDetail({ vale, onClose }: { vale: Vale; onClose: () => void }) {
   return <div className="overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="detail-modal" role="dialog" aria-modal="true" aria-labelledby="detail-title"><div className="modal-heading"><div><span className="eyebrow">DETALLE DEL VALE</span><h2 id="detail-title">Vale #{vale.numero_vale || "—"}</h2></div><button className="icon-button" onClick={onClose} aria-label="Cerrar detalle">×</button></div><div className="modal-status"><StatusBadge status={vale.estado}/><span>Emitido {displayDate(vale.fecha_emision)}</span></div><div className="detail-grid"><Detail label="Combustible" value={vale.tipo_combustible}/><Detail label="Litros autorizados" value={litersLabel(vale)}/><Detail label="Patente" value={vale.patente}/><Detail label="Vehículo" value={vale.vehiculo}/><Detail label="Conductor" value={vale.conductor}/><Detail label="Playero" value={vale.playero || "Pendiente de utilización"}/><Detail label="Fecha de carga" value={displayDate(vale.fecha_carga)}/></div><button className="button button-primary button-wide" onClick={onClose}>Volver al listado</button></section></div>;
 }
 
-function LoadValeConfirmation({ vale, fallbackNumber, busy, onCancel, onConfirm }: {
-  vale: Vale;
-  fallbackNumber: string;
-  busy: boolean;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  const number = vale.numero_vale || fallbackNumber;
-  return <div className="overlay" role="presentation"><section className="detail-modal load-confirmation-modal" role="dialog" aria-modal="true" aria-labelledby="load-confirm-title">
-    <div className="modal-heading"><div><span className="eyebrow">CONFIRMACIÓN DE CARGA</span><h2 id="load-confirm-title">Cargar vale N° {number}</h2></div></div>
-    <p className="load-confirm-copy">Revisá estos datos antes de registrar la operación.</p>
-    <div className="load-confirm-details">
-      <Detail label="Combustible" value={vale.tipo_combustible}/>
-      <Detail label="Litros autorizados" value={litersLabel(vale)}/>
-      <Detail label="Patente" value={vale.patente}/>
-      <Detail label="Vehículo" value={vale.vehiculo}/>
-      <Detail label="Conductor" value={vale.conductor}/>
-    </div>
-    <div className="load-confirm-actions"><button className="button button-quiet" type="button" onClick={onCancel} disabled={busy}>Cancelar</button><button className="button button-primary" type="button" onClick={onConfirm} disabled={busy}>{busy ? "Cargando…" : "Cargar vale"}<Icon name="check"/></button></div>
-  </section></div>;
-}
-
 function ConfirmationModal({ confirmation, onClose }: { confirmation: Confirmation; onClose: () => void }) {
   const failed = confirmation.kind === "error";
-  return <div className="overlay confirmation-overlay" role="presentation"><section className={`confirmation-modal ${failed ? "failed" : ""}`} role="dialog" aria-modal="true" aria-labelledby="confirmation-title"><span className="confirmation-check">{failed ? "!" : <Icon name="check"/>}</span><span className="eyebrow">{failed ? "NO SE PUDO COMPLETAR" : "OPERACIÓN COMPLETADA"}</span><h2 id="confirmation-title">{confirmation.title}</h2><p>{confirmation.message}</p><div className="confirmation-detail">{confirmation.detail}</div><button className={`button ${failed ? "button-quiet" : "button-primary"} button-wide`} onClick={onClose}>{failed ? "Cerrar" : "Entendido"}</button></section></div>;
+  return <div className="overlay confirmation-overlay" role="presentation"><section className={`confirmation-modal ${failed ? "failed" : ""}`} role="dialog" aria-modal="true" aria-labelledby="confirmation-title"><span className="confirmation-check">{failed ? "!" : <Icon name="check"/>}</span><span className="eyebrow">{failed ? "NO SE PUDO COMPLETAR" : "OPERACIÓN COMPLETADA"}</span><h2 id="confirmation-title">{confirmation.title}</h2><p>{confirmation.message}</p><div className="confirmation-detail">{confirmation.detail}</div><button className={`button ${failed ? "button-quiet" : "button-primary"} button-wide`} onClick={onClose}>{confirmation.buttonLabel || (failed ? "Cerrar" : "Entendido")}</button></section></div>;
 }
 
 
