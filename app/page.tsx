@@ -512,7 +512,7 @@ export default function Home() {
       <aside className="sidebar">
         <Brand compact />
         <div className="sidebar-label">ESPACIO DE TRABAJO</div>
-        <nav className="side-nav" aria-label="Navegación principal">
+        <nav className={`side-nav ${role === "admin" ? "side-nav-admin" : ""}`} aria-label="Navegación principal">
           <button className={screen === "resumen" ? "active" : ""} onClick={() => navigateTo("resumen")}><Icon name="home" />Resumen</button>
           {(role === "bases" || role === "admin") && <button className={screen === "vales" ? "active" : ""} onClick={() => navigateTo("vales")}><Icon name="ticket" />{role === "admin" ? "Historial" : "Vales registrados"}</button>}
           {role === "admin" && <button className={screen === "usuarios" ? "active" : ""} onClick={() => navigateTo("usuarios")}><Icon name="users"/>Usuarios</button>}
