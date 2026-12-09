@@ -6,7 +6,7 @@ import {
   getPlayerosClientIp,
   getPlayerosPinPepper,
   isFourDigitPin,
-  isPilotCode,
+  isPlayerosPinEnabled,
   PLAYEROS_PIN_ERROR,
   reservePlayerosPinAttempt,
 } from "@/lib/playeros-pin";
@@ -38,11 +38,11 @@ export async function POST(request: NextRequest) {
 
     const { data: profile, error: profileError } = await admin
       .from("operarios")
-      .select("codigo,activo,auth_user_id")
+      .select("activo,auth_user_id")
       .eq("auth_user_id", userData.user.id)
       .maybeSingle();
     if (profileError) throw profileError;
-    if (!profile || !profile.activo || profile.auth_user_id !== userData.user.id || !isPilotCode(String(profile.codigo))) {
+    if (!isPlayerosPinEnabled() || !profile || !profile.activo || profile.auth_user_id !== userData.user.id) {
       return json({ error: "El cambio de PIN no está habilitado para este perfil." }, 403);
     }
 

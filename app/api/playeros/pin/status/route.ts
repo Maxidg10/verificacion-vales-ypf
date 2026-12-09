@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createPlayerosPinClients, isPilotCode } from "@/lib/playeros-pin";
+import { createPlayerosPinClients, isPlayerosPinEnabled } from "@/lib/playeros-pin";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -28,7 +28,7 @@ export async function GET(request: NextRequest) {
     }
 
     if (!codigo) return json({ error: "Falta el código de operario." }, 400);
-    if (!isPilotCode(codigo)) return json({ mode: "password", configured: false });
+    if (!isPlayerosPinEnabled()) return json({ mode: "password", configured: false });
 
     const { data: profile, error: profileError } = await admin
       .from("operarios")

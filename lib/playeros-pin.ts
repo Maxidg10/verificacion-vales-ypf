@@ -4,12 +4,12 @@ import type { NextRequest } from "next/server";
 
 export const PLAYEROS_PIN_ERROR = "El código o el PIN no son correctos, o el acceso no está habilitado.";
 
-export function isPilotCode(code: string) {
-  const pilotCodes = (process.env.PLAYEROS_PIN_PILOT_CODES || "")
-    .split(",")
-    .map((value) => value.trim())
-    .filter(Boolean);
-  return pilotCodes.includes(code.trim());
+export function isPlayerosPinEnabled() {
+  const enabled = process.env.PLAYEROS_PIN_ENABLED;
+  if (enabled !== undefined) return /^(true|1|yes)$/i.test(enabled.trim());
+
+  // Backward compatibility: the successful code-47 pilot used this variable as its enable switch.
+  return Boolean(process.env.PLAYEROS_PIN_PILOT_CODES?.trim());
 }
 
 export function isFourDigitPin(pin: unknown): pin is string {

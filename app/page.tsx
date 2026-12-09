@@ -852,10 +852,11 @@ function AdminUsers() {
     return users.filter((user) => [user.codigo, user.nombre, user.email].some((value) => value.toLowerCase().includes(needle)));
   }, [query, users]);
   const activeCount = users.filter((user) => user.activo).length;
+  const pinEnabled = users.some((user) => user.pin_habilitado);
   const resetCount = users.filter((user) => user.activo && (user.pin_habilitado ? !user.pin_configurado : user.debe_cambiar_clave)).length;
 
   return <div className="users-workspace">
-    <div className="users-summary"><article><span>Operarios registrados</span><strong>{users.length}</strong></article><article><span>Accesos activos</span><strong>{activeCount}</strong></article><article><span>Cambio de clave pendiente</span><strong>{resetCount}</strong></article></div>
+    <div className="users-summary"><article><span>Operarios registrados</span><strong>{users.length}</strong></article><article><span>Accesos activos</span><strong>{activeCount}</strong></article><article><span>{pinEnabled ? "PIN pendiente" : "Cambio de clave pendiente"}</span><strong>{resetCount}</strong></article></div>
     <section className="content-card users-card">
       <div className="section-heading users-toolbar"><div><h2>Directorio de operarios</h2><p>Creá y actualizá accesos vinculados al número de operario.</p></div><div className="users-toolbar-actions"><label className="search-box"><Icon name="search"/><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Buscar por número, nombre o email"/></label><button className="button button-primary" onClick={openCreate}>＋ Nuevo operario</button></div></div>
       {error && <div className="notice error" role="alert"><span>!</span>{error}</div>}
@@ -924,8 +925,8 @@ function LoginCard({ role, selectedPlayer, playerPinMode, pin, setPin, repeatPin
       {role === "bases" && <Field label="Usuario"><input autoComplete="username" value={credentials.username} onChange={(e) => setCredentials((current) => ({ ...current, username: e.target.value }))} placeholder="basesysoluciones" required /></Field>}
       {role === "playeros" && selectedPlayer && <Field label="Código de operario"><input value={credentials.code} readOnly aria-readonly="true" /></Field>}
       {(role === "admin" || role === "bases" || (role === "playeros" && playerPinMode === "password") || pinSetup) && <Field label={pinSetup ? "Contraseña actual (solo para el primer ingreso)" : "Contraseña"}><input type="password" autoComplete="current-password" value={credentials.password} onChange={(e) => setCredentials((current) => ({ ...current, password: e.target.value }))} placeholder={pinSetup ? "Ingresá tu contraseña actual" : "Ingresá tu contraseña"} required /></Field>}
-      {(pinSetup || pinLogin) && <Field label="PIN de 4 dígitos"><input type="text" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="••••" required /></Field>}
-      {pinSetup && <Field label="Repetir PIN"><input type="text" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={repeatPin} onChange={(e) => setRepeatPin(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="••••" required /></Field>}
+      {(pinSetup || pinLogin) && <Field label="PIN de 4 dígitos"><input type="password" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="••••" required /></Field>}
+      {pinSetup && <Field label="Repetir PIN"><input type="password" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={repeatPin} onChange={(e) => setRepeatPin(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="••••" required /></Field>}
       <button className="button button-primary button-wide" disabled={busy || checkingPinMode}>{busy ? "Verificando…" : pinSetup ? "Guardar PIN y entrar" : "Ingresar"}<Icon name="arrow" /></button>
     </form>}
     <p className="login-footnote">YPF · San Cristóbal <span>•</span> Acceso exclusivo</p></section></main>;
@@ -947,9 +948,9 @@ function PinChangeDialog({ form, setForm, notice, busy, onSubmit, onClose }: {
     <div className="modal-heading"><div><span className="eyebrow">SEGURIDAD DEL PERFIL</span><h2 id="change-pin-title">Cambiar PIN</h2></div><button className="icon-button" onClick={onClose} disabled={busy} aria-label="Cerrar">×</button></div>
     <p className="load-confirm-copy">Ingresá tu PIN actual y elegí uno nuevo de exactamente 4 números.</p>
     <form className="user-form" onSubmit={onSubmit}>
-      <Field label="PIN actual"><input type="text" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={form.currentPin} onChange={(event) => setForm((current) => ({ ...current, currentPin: event.target.value.replace(/\D/g, "").slice(0, 4) }))} required /></Field>
-      <Field label="PIN nuevo"><input type="text" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={form.newPin} onChange={(event) => setForm((current) => ({ ...current, newPin: event.target.value.replace(/\D/g, "").slice(0, 4) }))} required /></Field>
-      <Field label="Repetir PIN nuevo"><input type="text" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={form.repeatPin} onChange={(event) => setForm((current) => ({ ...current, repeatPin: event.target.value.replace(/\D/g, "").slice(0, 4) }))} required /></Field>
+      <Field label="PIN actual"><input type="password" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={form.currentPin} onChange={(event) => setForm((current) => ({ ...current, currentPin: event.target.value.replace(/\D/g, "").slice(0, 4) }))} required /></Field>
+      <Field label="PIN nuevo"><input type="password" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={form.newPin} onChange={(event) => setForm((current) => ({ ...current, newPin: event.target.value.replace(/\D/g, "").slice(0, 4) }))} required /></Field>
+      <Field label="Repetir PIN nuevo"><input type="password" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={form.repeatPin} onChange={(event) => setForm((current) => ({ ...current, repeatPin: event.target.value.replace(/\D/g, "").slice(0, 4) }))} required /></Field>
       {notice && <div className={`notice ${notice.type}`} role="alert"><span>{notice.type === "success" ? "✓" : "!"}</span>{notice.text}</div>}
       <div className="load-confirm-actions"><button type="button" className="button button-quiet" onClick={onClose} disabled={busy}>Cancelar</button><button className="button button-primary" disabled={busy}>{busy ? "Guardando…" : "Guardar PIN"}</button></div>
     </form>

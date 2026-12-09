@@ -7,7 +7,7 @@ import {
   getPlayerosClientIp,
   getPlayerosPinPepper,
   isFourDigitPin,
-  isPilotCode,
+  isPlayerosPinEnabled,
   PLAYEROS_PIN_ERROR,
   reservePlayerosPinAttempt,
 } from "@/lib/playeros-pin";
@@ -33,7 +33,7 @@ export async function POST(request: NextRequest) {
   try { body = await request.json(); } catch { return json({ error: "Solicitud inválida." }, 400); }
 
   const codigo = body.codigo?.trim() || "";
-  if (!isPilotCode(codigo)) return json({ error: PLAYEROS_PIN_ERROR }, 401);
+  if (!isPlayerosPinEnabled()) return json({ error: PLAYEROS_PIN_ERROR }, 401);
   if (!body.currentPassword || typeof body.currentPassword !== "string") {
     return json({ error: "Ingresá tu contraseña actual para registrar el PIN por primera vez." }, 400);
   }

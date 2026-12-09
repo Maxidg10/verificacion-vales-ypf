@@ -6,7 +6,7 @@ process.env.NEXT_PUBLIC_SUPABASE_URL = "http://supabase.test";
 process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = "test-publishable-key";
 process.env.SUPABASE_SECRET_KEY = "test-server-secret-key";
 process.env.PLAYEROS_PIN_PEPPER = "test-only-pepper-that-is-not-used-outside-this-file";
-process.env.PLAYEROS_PIN_PILOT_CODES = "47";
+process.env.PLAYEROS_PIN_ENABLED = "true";
 
 const operator = { auth_user_id: "00000000-0000-4000-8000-000000000047", codigo: "47", activo: true };
 const authUser = { id: operator.auth_user_id, email: "player47@example.test", user_metadata: {} };

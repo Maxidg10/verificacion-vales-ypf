@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/supabase/admin-auth";
-import { isPilotCode } from "@/lib/playeros-pin";
+import { isPlayerosPinEnabled } from "@/lib/playeros-pin";
 
 export const dynamic = "force-dynamic";
 
@@ -12,13 +12,13 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
 
   const { data: profile, error: profileError } = await auth.admin
     .from("operarios")
-    .select("codigo,activo,debe_cambiar_clave")
+    .select("activo,debe_cambiar_clave")
     .eq("auth_user_id", id)
     .maybeSingle();
   if (profileError) return NextResponse.json({ error: profileError.message }, { status: 400 });
   if (!profile || !profile.activo) return NextResponse.json({ error: "No se puede restablecer la clave de un operario dado de baja." }, { status: 404 });
 
-  if (isPilotCode(String(profile.codigo))) {
+  if (isPlayerosPinEnabled()) {
     const { error: pinTableError } = await auth.admin
       .from("playeros_pin_access")
       .select("auth_user_id")
@@ -53,7 +53,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
     return NextResponse.json({ error: authError.message }, { status: 400 });
   }
 
-  if (isPilotCode(String(profile.codigo))) {
+  if (isPlayerosPinEnabled()) {
     const { error: pinResetError } = await auth.admin
       .from("playeros_pin_access")
       .update({ configured: false, setup_token: null, setup_started_at: null, updated_at: new Date().toISOString() })

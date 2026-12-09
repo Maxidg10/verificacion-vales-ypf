@@ -4,6 +4,7 @@ import {
   derivePlayerosAuthPassword,
   getPinLimitKeys,
   isFourDigitPin,
+  isPlayerosPinEnabled,
 } from "../lib/playeros-pin.ts";
 
 const pepper = "test-only-pepper-that-is-not-used-outside-this-file";
@@ -32,4 +33,29 @@ test("rate-limit keys are stable, scoped, and stored as hashes", () => {
   assert.equal(keys.accountKey, getPinLimitKeys("user-47", "192.0.2.10", pepper, true).accountKey);
   assert.notEqual(keys.accountKey, keys.ipKey);
   assert.notEqual(keys.accountKey, getPinLimitKeys("user-48", "192.0.2.10", pepper, true).accountKey);
+});
+
+test("PIN enablement is global and accepts the existing pilot setting", () => {
+  const oldEnabled = process.env.PLAYEROS_PIN_ENABLED;
+  const oldPilot = process.env.PLAYEROS_PIN_PILOT_CODES;
+  try {
+    process.env.PLAYEROS_PIN_ENABLED = "true";
+    delete process.env.PLAYEROS_PIN_PILOT_CODES;
+    assert.equal(isPlayerosPinEnabled(), true);
+
+    process.env.PLAYEROS_PIN_ENABLED = "false";
+    process.env.PLAYEROS_PIN_PILOT_CODES = "47";
+    assert.equal(isPlayerosPinEnabled(), false);
+
+    delete process.env.PLAYEROS_PIN_ENABLED;
+    assert.equal(isPlayerosPinEnabled(), true);
+
+    delete process.env.PLAYEROS_PIN_PILOT_CODES;
+    assert.equal(isPlayerosPinEnabled(), false);
+  } finally {
+    if (oldEnabled === undefined) delete process.env.PLAYEROS_PIN_ENABLED;
+    else process.env.PLAYEROS_PIN_ENABLED = oldEnabled;
+    if (oldPilot === undefined) delete process.env.PLAYEROS_PIN_PILOT_CODES;
+    else process.env.PLAYEROS_PIN_PILOT_CODES = oldPilot;
+  }
 });
