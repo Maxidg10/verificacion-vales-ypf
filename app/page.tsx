@@ -22,8 +22,9 @@ type Vale = {
 };
 type Operario = { nombre: string; debe_cambiar_clave?: boolean };
 type PlayerProfile = { codigo: string; nombre: string };
+type PlayerPinMode = "password" | "setup" | "pin" | "loading" | "error";
 type Screen = "resumen" | "vales" | "usuarios" | "clave";
-type ManagedUser = { id: string; codigo: string; nombre: string; email: string; debe_cambiar_clave: boolean; activo: boolean };
+type ManagedUser = { id: string; codigo: string; nombre: string; email: string; debe_cambiar_clave: boolean; pin_habilitado: boolean; pin_configurado: boolean; activo: boolean };
 
 const profileInfo: Record<Role, { title: string; description: string; initials: string; icon: "building" | "fuel" | "admin" }> = {
   bases: { title: "Bases y Soluciones", description: "Emisión y seguimiento de vales", initials: "BS", icon: "building" },
@@ -110,6 +111,13 @@ export default function Home() {
   const [playerProfilesLoading, setPlayerProfilesLoading] = useState(false);
   const [playerProfilesError, setPlayerProfilesError] = useState("");
   const [selectedPlayer, setSelectedPlayer] = useState<PlayerProfile | null>(null);
+  const [playerPinMode, setPlayerPinMode] = useState<PlayerPinMode>("password");
+  const [pin, setPin] = useState("");
+  const [repeatPin, setRepeatPin] = useState("");
+  const [showPinChange, setShowPinChange] = useState(false);
+  const [pinChangeForm, setPinChangeForm] = useState({ currentPin: "", newPin: "", repeatPin: "" });
+  const [pinChangeBusy, setPinChangeBusy] = useState(false);
+  const [pinChangeNotice, setPinChangeNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [needsPassword, setNeedsPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ type: "success" | "error" | "info"; text: string } | null>(null);
@@ -192,8 +200,25 @@ export default function Home() {
         } else {
           const { data, error } = await supabase.rpc("mi_operario");
           if (error) throw error;
+          const pinStatusResponse = await fetch("/api/playeros/pin/status", {
+            headers: { Authorization: `Bearer ${session.access_token}` },
+            cache: "no-store",
+          });
+          const pinStatus = await pinStatusResponse.json();
+          if (!pinStatusResponse.ok) throw new Error(pinStatus.error || "No se pudo verificar el acceso de playero.");
+          const pinMode = pinStatus.mode as PlayerPinMode;
+          setPlayerPinMode(pinMode);
+          if (pinMode === "setup") {
+            await supabase.auth.signOut();
+            if (active) {
+              setSelectedPlayer(null);
+              setAuthenticated(false);
+              setRole(null);
+            }
+            return;
+          }
           setOperario(data as Operario);
-          setNeedsPassword(Boolean((data as Operario).debe_cambiar_clave || session.user.user_metadata?.must_change_password));
+          setNeedsPassword(pinMode === "password" && Boolean((data as Operario).debe_cambiar_clave || session.user.user_metadata?.must_change_password));
           await enterRole("playeros");
         }
       } catch {
@@ -236,6 +261,25 @@ export default function Home() {
     return () => window.clearInterval(timer);
   }, [authenticated, loadAdmin, role]);
 
+  async function selectPlayer(profile: PlayerProfile) {
+    setSelectedPlayer(profile);
+    setPlayerPinMode("loading");
+    setPin("");
+    setRepeatPin("");
+    setCredentials((current) => ({ ...current, code: profile.codigo, password: "" }));
+    setNotice(null);
+    try {
+      const response = await fetch(`/api/playeros/pin/status?codigo=${encodeURIComponent(profile.codigo)}`, { cache: "no-store" });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "No se pudo verificar el acceso de playero.");
+      if (!["password", "setup", "pin"].includes(result.mode)) throw new Error("El modo de acceso no es válido.");
+      setPlayerPinMode(result.mode as PlayerPinMode);
+    } catch (error) {
+      setPlayerPinMode("error");
+      setNotice({ type: "error", text: errorMessage(error) });
+    }
+  }
+
   async function handleLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true);
@@ -249,15 +293,45 @@ export default function Home() {
         if (error) throw error;
         await enterRole("bases");
       } else if (role === "playeros") {
-        const { data: email, error: lookupError } = await supabase.rpc("correo_login_operario", { p_codigo: credentials.code.trim() });
-        if (lookupError) throw lookupError;
-        if (!email) throw new Error("El código de playero no está autorizado.");
-        const { error } = await supabase.auth.signInWithPassword({ email, password: credentials.password });
-        if (error) throw error;
+        const codigo = selectedPlayer?.codigo || credentials.code.trim();
+        if (playerPinMode === "loading" || playerPinMode === "error") {
+          throw new Error("No se pudo verificar el modo de acceso. Volvé a elegir el perfil.");
+        }
+
+        if (playerPinMode === "setup" || playerPinMode === "pin") {
+          if (playerPinMode === "setup" && (!/^\d{4}$/.test(pin) || pin !== repeatPin)) {
+            throw new Error(pin !== repeatPin ? "Los PIN no coinciden." : "El PIN debe tener exactamente 4 números.");
+          }
+          if (playerPinMode === "pin" && !/^\d{4}$/.test(pin)) {
+            throw new Error("El PIN debe tener exactamente 4 números.");
+          }
+
+          const endpoint = playerPinMode === "setup" ? "/api/playeros/pin/enroll" : "/api/playeros/pin/login";
+          const payload = playerPinMode === "setup"
+            ? { codigo, currentPassword: credentials.password, pin, repeatPin }
+            : { codigo, pin };
+          const response = await fetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || "No se pudo iniciar sesión.");
+          const { error: sessionError } = await supabase.auth.setSession(result.session);
+          if (sessionError) throw sessionError;
+        } else {
+          const { data: email, error: lookupError } = await supabase.rpc("correo_login_operario", { p_codigo: codigo });
+          if (lookupError) throw lookupError;
+          if (!email) throw new Error("El código de playero no está autorizado.");
+          const { error } = await supabase.auth.signInWithPassword({ email, password: credentials.password });
+          if (error) throw error;
+        }
+
         const { data, error: profileError } = await supabase.rpc("mi_operario");
         if (profileError) throw profileError;
         setOperario(data as Operario);
-        setNeedsPassword(Boolean((data as Operario).debe_cambiar_clave || (await supabase.auth.getUser()).data.user?.user_metadata?.must_change_password));
+        setNeedsPassword(playerPinMode === "password" && Boolean((data as Operario).debe_cambiar_clave || (await supabase.auth.getUser()).data.user?.user_metadata?.must_change_password));
+        if (playerPinMode === "setup" || playerPinMode === "pin") setPlayerPinMode("pin");
         await enterRole("playeros");
       } else if (role === "admin") {
         const { error } = await supabase.auth.signInWithPassword({ email: adminEmail, password: credentials.password });
@@ -265,6 +339,8 @@ export default function Home() {
         await enterRole("admin");
       }
       setCredentials({ username: "", code: "", password: "", newPassword: "", repeatPassword: "" });
+      setPin("");
+      setRepeatPin("");
     } catch (error) {
       setNotice({ type: "error", text: errorMessage(error) });
       if (role) {
@@ -306,11 +382,51 @@ export default function Home() {
     }
   }
 
+  async function handlePinChange(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setPinChangeNotice(null);
+    if (![pinChangeForm.currentPin, pinChangeForm.newPin, pinChangeForm.repeatPin].every((value) => /^\d{4}$/.test(value))) {
+      setPinChangeNotice({ type: "error", text: "Cada PIN debe tener exactamente 4 números." });
+      return;
+    }
+    if (pinChangeForm.newPin !== pinChangeForm.repeatPin) {
+      setPinChangeNotice({ type: "error", text: "Los PIN nuevos no coinciden." });
+      return;
+    }
+    setPinChangeBusy(true);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) throw new Error("La sesión venció. Volvé a ingresar.");
+      const response = await fetch("/api/playeros/pin/change", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${session.access_token}`, "Content-Type": "application/json" },
+        body: JSON.stringify(pinChangeForm),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "No se pudo cambiar el PIN.");
+      const { error: sessionError } = await supabase.auth.setSession(result.session);
+      if (sessionError) throw sessionError;
+      setShowPinChange(false);
+      setPinChangeForm({ currentPin: "", newPin: "", repeatPin: "" });
+      setNotice({ type: "success", text: "PIN actualizado correctamente." });
+    } catch (error) {
+      setPinChangeNotice({ type: "error", text: errorMessage(error) });
+    } finally {
+      setPinChangeBusy(false);
+    }
+  }
+
   async function signOut() {
     await supabase.auth.signOut();
     setRole(null);
     setAuthenticated(false);
     setSelectedPlayer(null);
+    setPlayerPinMode("password");
+    setPin("");
+    setRepeatPin("");
+    setShowPinChange(false);
+    setPinChangeForm({ currentPin: "", newPin: "", repeatPin: "" });
+    setPinChangeNotice(null);
     setScreen("resumen");
     setPreviousScreen(null);
     setOperario(null);
@@ -491,13 +607,16 @@ export default function Home() {
   }
 
   if (role === "playeros" && !authenticated && !selectedPlayer) {
-    return <PlayerProfilePicker profiles={playerProfiles} loading={playerProfilesLoading} error={playerProfilesError} onSelect={(profile) => { setSelectedPlayer(profile); setCredentials((current) => ({ ...current, code: profile.codigo, password: "" })); setNotice(null); }} onBack={() => { setRole(null); setPlayerProfiles([]); setNotice(null); }} />;
+    return <PlayerProfilePicker profiles={playerProfiles} loading={playerProfilesLoading} error={playerProfilesError} onSelect={(profile) => { void selectPlayer(profile); }} onBack={() => { setRole(null); setPlayerProfiles([]); setPlayerPinMode("password"); setNotice(null); }} />;
   }
 
   if (role && !authenticated) {
-    return <LoginCard role={role} selectedPlayer={selectedPlayer} credentials={credentials} setCredentials={setCredentials} notice={notice} busy={busy} onSubmit={handleLogin} onBack={() => {
+    return <LoginCard role={role} selectedPlayer={selectedPlayer} playerPinMode={playerPinMode} pin={pin} setPin={setPin} repeatPin={repeatPin} setRepeatPin={setRepeatPin} credentials={credentials} setCredentials={setCredentials} notice={notice} busy={busy} onSubmit={handleLogin} onBack={() => {
       if (role === "playeros") {
         setSelectedPlayer(null);
+        setPlayerPinMode("password");
+        setPin("");
+        setRepeatPin("");
         setCredentials((current) => ({ ...current, code: "", password: "" }));
       } else {
         setRole(null);
@@ -527,7 +646,7 @@ export default function Home() {
       <div className="workspace">
         <header className="topbar">
           <div className="topbar-left">{(previousScreen || screen !== "resumen" || (role === "playeros" && resultVale)) && <button className="mobile-back" onClick={goBack} aria-label="Volver a la pestaña anterior"><span aria-hidden="true">←</span><span>Volver</span></button>}<div className="breadcrumb"><span>YPF San Cristóbal</span><b>/</b><strong>{profileInfo[role].title}</strong></div></div>
-          <div className="topbar-right"><span className="live-status"><i />En línea</span><div className="user-chip"><span>{profileInfo[role].initials}</span><div><strong>{role === "playeros" ? operario?.nombre : profileInfo[role].title}</strong><small>{role === "playeros" ? "Playero" : "Acceso autorizado"}</small></div></div><button className="mobile-logout" onClick={signOut} aria-label="Cerrar sesión" title="Cerrar sesión"><Icon name="logout" /></button></div>
+          <div className="topbar-right"><span className="live-status"><i />En línea</span><div className="user-chip"><span>{profileInfo[role].initials}</span><div><strong>{role === "playeros" ? operario?.nombre : profileInfo[role].title}</strong><small>{role === "playeros" ? "Playero" : "Acceso autorizado"}</small></div></div>{role === "playeros" && playerPinMode === "pin" && <button className="change-pin-button" onClick={() => { setPinChangeNotice(null); setShowPinChange(true); }}>Cambiar PIN</button>}<button className="mobile-logout" onClick={signOut} aria-label="Cerrar sesión" title="Cerrar sesión"><Icon name="logout" /></button></div>
         </header>
 
         <main className="main-content">
@@ -549,6 +668,7 @@ export default function Home() {
       </div>
       {selectedVale && <ValeDetail vale={selectedVale} onClose={() => setSelectedVale(null)} />}
       {confirmation && <ConfirmationModal confirmation={confirmation} onClose={() => setConfirmation(null)} />}
+      {showPinChange && <PinChangeDialog form={pinChangeForm} setForm={setPinChangeForm} notice={pinChangeNotice} busy={pinChangeBusy} onSubmit={handlePinChange} onClose={() => { setShowPinChange(false); setPinChangeForm({ currentPin: "", newPin: "", repeatPin: "" }); setPinChangeNotice(null); }} />}
       {role === "playeros" && authenticated && needsPassword && <div className="overlay password-overlay"><section className="detail-modal user-form-modal password-change-modal" role="dialog" aria-modal="true" aria-labelledby="password-change-title"><div className="modal-heading"><div><span className="eyebrow">CAMBIO DE CONTRASEÑA OBLIGATORIO</span><h2 id="password-change-title">Creá tu contraseña personal</h2></div></div><p className="load-confirm-copy">Ingresaste con una clave temporal. Elegí una contraseña propia para continuar usando el sistema.</p><form className="user-form" onSubmit={handlePasswordChange}><Field label="Nueva contraseña"><input type="password" minLength={8} autoComplete="new-password" value={credentials.newPassword} onChange={(e) => setCredentials((current) => ({ ...current, newPassword: e.target.value }))} required /></Field><Field label="Repetir contraseña"><input type="password" minLength={8} autoComplete="new-password" value={credentials.repeatPassword} onChange={(e) => setCredentials((current) => ({ ...current, repeatPassword: e.target.value }))} required /></Field>{notice && <div className={`notice ${notice.type}`} role="status"><span>{notice.type === "success" ? "✓" : notice.type === "error" ? "!" : "i"}</span>{notice.text}</div>}<div className="load-confirm-actions"><button type="button" className="button button-quiet" onClick={signOut}>Cerrar sesión</button><button className="button button-primary" disabled={busy}>{busy ? "Guardando…" : "Guardar contraseña"}</button></div></form></section></div>}
     </div>
   );
@@ -732,7 +852,7 @@ function AdminUsers() {
     return users.filter((user) => [user.codigo, user.nombre, user.email].some((value) => value.toLowerCase().includes(needle)));
   }, [query, users]);
   const activeCount = users.filter((user) => user.activo).length;
-  const resetCount = users.filter((user) => user.activo && user.debe_cambiar_clave).length;
+  const resetCount = users.filter((user) => user.activo && (user.pin_habilitado ? !user.pin_configurado : user.debe_cambiar_clave)).length;
 
   return <div className="users-workspace">
     <div className="users-summary"><article><span>Operarios registrados</span><strong>{users.length}</strong></article><article><span>Accesos activos</span><strong>{activeCount}</strong></article><article><span>Cambio de clave pendiente</span><strong>{resetCount}</strong></article></div>
@@ -740,12 +860,12 @@ function AdminUsers() {
       <div className="section-heading users-toolbar"><div><h2>Directorio de operarios</h2><p>Creá y actualizá accesos vinculados al número de operario.</p></div><div className="users-toolbar-actions"><label className="search-box"><Icon name="search"/><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Buscar por número, nombre o email"/></label><button className="button button-primary" onClick={openCreate}>＋ Nuevo operario</button></div></div>
       {error && <div className="notice error" role="alert"><span>!</span>{error}</div>}
       {success && <div className="notice success" role="status"><span>✓</span>{success}<button aria-label="Cerrar mensaje" onClick={() => setSuccess("")}>×</button></div>}
-      {loading ? <div className="users-loading">Cargando operarios…</div> : filteredUsers.length ? <div className="vale-table-wrap"><table className="vale-table users-table"><thead><tr><th>Número</th><th>Operario</th><th>Email de acceso</th><th>Estado</th><th>Contraseña</th><th>Acciones</th></tr></thead><tbody>{filteredUsers.map((user) => <tr key={user.id}><td><strong>{user.codigo}</strong></td><td><strong>{user.nombre}</strong></td><td>{user.email || "—"}</td><td><span className={`user-state ${user.activo ? "active" : "inactive"}`}><i/>{user.activo ? "Activo" : "De baja"}</span></td><td>{user.debe_cambiar_clave ? <span className="password-state pending">Cambio pendiente</span> : <span className="password-state">Configurada</span>}</td><td><div className="user-actions"><button type="button" onClick={() => openEdit(user)}>Editar</button>{user.activo && <button type="button" onClick={() => { setResetTarget(user); setError(""); }}>Restablecer clave</button>}<button type="button" className={user.activo ? "danger-action" : ""} onClick={() => user.activo ? setRemoveTarget(user) : void toggleActive(user)}>{user.activo ? "Dar de baja" : "Reactivar"}</button></div></td></tr>)}</tbody></table></div> : <EmptyState title={query ? "Sin coincidencias" : "Todavía no hay operarios"} description={query ? "Probá con otro número, nombre o email." : "Creá el primer acceso para empezar a administrar el directorio."}/>}
+      {loading ? <div className="users-loading">Cargando operarios…</div> : filteredUsers.length ? <div className="vale-table-wrap"><table className="vale-table users-table"><thead><tr><th>Número</th><th>Operario</th><th>Email de acceso</th><th>Estado</th><th>Acceso</th><th>Acciones</th></tr></thead><tbody>{filteredUsers.map((user) => <tr key={user.id}><td><strong>{user.codigo}</strong></td><td><strong>{user.nombre}</strong></td><td>{user.email || "—"}</td><td><span className={`user-state ${user.activo ? "active" : "inactive"}`}><i/>{user.activo ? "Activo" : "De baja"}</span></td><td>{user.pin_configurado ? <span className="password-state">PIN configurado</span> : user.pin_habilitado ? <span className="password-state pending">PIN pendiente</span> : user.debe_cambiar_clave ? <span className="password-state pending">Cambio pendiente</span> : <span className="password-state">Configurada</span>}</td><td><div className="user-actions"><button type="button" onClick={() => openEdit(user)}>Editar</button>{user.activo && <button type="button" onClick={() => { setResetTarget(user); setError(""); }}>Restablecer clave</button>}<button type="button" className={user.activo ? "danger-action" : ""} onClick={() => user.activo ? setRemoveTarget(user) : void toggleActive(user)}>{user.activo ? "Dar de baja" : "Reactivar"}</button></div></td></tr>)}</tbody></table></div> : <EmptyState title={query ? "Sin coincidencias" : "Todavía no hay operarios"} description={query ? "Probá con otro número, nombre o email." : "Creá el primer acceso para empezar a administrar el directorio."}/>}
     </section>
 
     {formOpen && <div className="overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setFormOpen(false); }}><section className="detail-modal user-form-modal" role="dialog" aria-modal="true" aria-labelledby="user-form-title"><div className="modal-heading"><div><span className="eyebrow">DIRECTORIO DE OPERARIOS</span><h2 id="user-form-title">{editing ? "Editar operario" : "Nuevo operario"}</h2></div><button className="icon-button" onClick={() => setFormOpen(false)} aria-label="Cerrar">×</button></div><p className="load-confirm-copy">{editing ? "Actualizá los datos de acceso y perfil." : "Se generará una contraseña temporal de un solo uso."}</p><form className="user-form" onSubmit={saveUser}><Field label="Número de operario"><input value={form.codigo} onChange={(event) => setForm({ ...form, codigo: event.target.value })} required/></Field><Field label="Nombre y apellido"><input value={form.nombre} onChange={(event) => setForm({ ...form, nombre: event.target.value })} required/></Field><Field label="Email de acceso"><input type="email" autoComplete="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} required/></Field>{error && <div className="notice error"><span>!</span>{error}</div>}<div className="load-confirm-actions"><button type="button" className="button button-quiet" onClick={() => setFormOpen(false)}>Cancelar</button><button className="button button-primary" disabled={saving}>{saving ? "Guardando…" : editing ? "Guardar cambios" : "Crear acceso"}</button></div></form></section></div>}
 
-    {resetTarget && <div className="overlay" role="presentation"><section className="detail-modal user-form-modal" role="dialog" aria-modal="true" aria-labelledby="reset-user-title"><div className="modal-heading"><div><span className="eyebrow">RESTABLECER ACCESO</span><h2 id="reset-user-title">{resetTarget.nombre}</h2></div><button className="icon-button" onClick={() => setResetTarget(null)} aria-label="Cerrar">×</button></div><p className="load-confirm-copy">Se reemplazará su contraseña actual. El operario deberá iniciar con la clave temporal y crear una nueva antes de continuar.</p>{error && <div className="notice error"><span>!</span>{error}</div>}<div className="load-confirm-actions"><button type="button" className="button button-quiet" onClick={() => setResetTarget(null)}>Cancelar</button><button type="button" className="button button-primary" disabled={saving} onClick={() => void resetPassword()}>{saving ? "Restableciendo…" : "Restablecer contraseña"}</button></div></section></div>}
+    {resetTarget && <div className="overlay" role="presentation"><section className="detail-modal user-form-modal" role="dialog" aria-modal="true" aria-labelledby="reset-user-title"><div className="modal-heading"><div><span className="eyebrow">RESTABLECER ACCESO</span><h2 id="reset-user-title">{resetTarget.nombre}</h2></div><button className="icon-button" onClick={() => setResetTarget(null)} aria-label="Cerrar">×</button></div><p className="load-confirm-copy">{resetTarget.pin_habilitado ? "Se creará una clave temporal. El operario deberá usarla una vez para elegir un nuevo PIN." : "Se reemplazará su contraseña actual. El operario deberá iniciar con la clave temporal y crear una nueva antes de continuar."}</p>{error && <div className="notice error"><span>!</span>{error}</div>}<div className="load-confirm-actions"><button type="button" className="button button-quiet" onClick={() => setResetTarget(null)}>Cancelar</button><button type="button" className="button button-primary" disabled={saving} onClick={() => void resetPassword()}>{saving ? "Restableciendo…" : resetTarget.pin_habilitado ? "Restablecer acceso" : "Restablecer contraseña"}</button></div></section></div>}
 
     {removeTarget && <div className="overlay" role="presentation"><section className="detail-modal user-form-modal" role="dialog" aria-modal="true" aria-labelledby="remove-user-title"><div className="modal-heading"><div><span className="eyebrow">BAJA DE ACCESO</span><h2 id="remove-user-title">¿Dar de baja a {removeTarget.nombre}?</h2></div><button className="icon-button" onClick={() => setRemoveTarget(null)} aria-label="Cerrar">×</button></div><p className="load-confirm-copy">El operario conservará su registro histórico, pero ya no podrá iniciar sesión ni operar.</p><div className="load-confirm-actions"><button className="button button-quiet" onClick={() => setRemoveTarget(null)}>Cancelar</button><button className="button button-danger" disabled={saving} onClick={() => void toggleActive(removeTarget)}>{saving ? "Procesando…" : "Dar de baja"}</button></div></section></div>}
 
@@ -770,9 +890,14 @@ function PlayerProfilePicker({ profiles, loading, error, onSelect, onBack }: {
   </section></main>;
 }
 
-function LoginCard({ role, selectedPlayer, credentials, setCredentials, notice, busy, onSubmit, onBack }: {
+function LoginCard({ role, selectedPlayer, playerPinMode, pin, setPin, repeatPin, setRepeatPin, credentials, setCredentials, notice, busy, onSubmit, onBack }: {
   role: Role;
   selectedPlayer: PlayerProfile | null;
+  playerPinMode: PlayerPinMode;
+  pin: string;
+  setPin: React.Dispatch<React.SetStateAction<string>>;
+  repeatPin: string;
+  setRepeatPin: React.Dispatch<React.SetStateAction<string>>;
   credentials: { username: string; code: string; password: string; newPassword: string; repeatPassword: string };
   setCredentials: React.Dispatch<React.SetStateAction<{ username: string; code: string; password: string; newPassword: string; repeatPassword: string }>>;
   notice: { type: "success" | "error" | "info"; text: string } | null;
@@ -781,18 +906,54 @@ function LoginCard({ role, selectedPlayer, credentials, setCredentials, notice, 
   onBack: () => void;
 }) {
   const info = profileInfo[role];
-  return <main className="login-page"><section className="login-card"><Brand /><button className="back-link" onClick={onBack}>{role === "playeros" ? "← Elegir otro playero" : "← Volver a perfiles"}</button><div className="welcome-copy"><span className="eyebrow">ACCESO SEGURO</span><h1>{role === "playeros" && selectedPlayer ? selectedPlayer.nombre : info.title}</h1><p>{role === "playeros" ? "Ingresá tu contraseña para continuar." : info.description}</p></div>
+  const pinSetup = role === "playeros" && playerPinMode === "setup";
+  const pinLogin = role === "playeros" && playerPinMode === "pin";
+  const checkingPinMode = role === "playeros" && playerPinMode === "loading";
+  const pinModeError = role === "playeros" && playerPinMode === "error";
+  const description = pinSetup
+    ? "Primer ingreso: validá tu contraseña actual y elegí tu PIN personal."
+    : pinLogin
+      ? "Ingresá tu PIN personal para continuar."
+      : role === "playeros"
+        ? "Ingresá tu contraseña para continuar."
+        : info.description;
+
+  return <main className="login-page"><section className="login-card"><Brand /><button className="back-link" onClick={onBack}>{role === "playeros" ? "← Elegir otro playero" : "← Volver a perfiles"}</button><div className="welcome-copy"><span className="eyebrow">ACCESO SEGURO</span><h1>{role === "playeros" && selectedPlayer ? selectedPlayer.nombre : info.title}</h1><p>{description}</p></div>
     {notice && <div className={`notice ${notice.type}`} role="alert"><span>!</span>{notice.text}</div>}
-    <form className="login-form" onSubmit={onSubmit}>
+    {checkingPinMode ? <div className="users-loading">Verificando modo de acceso…</div> : pinModeError ? null : <form className="login-form" onSubmit={onSubmit}>
       {role === "bases" && <Field label="Usuario"><input autoComplete="username" value={credentials.username} onChange={(e) => setCredentials((current) => ({ ...current, username: e.target.value }))} placeholder="basesysoluciones" required /></Field>}
-      {role === "playeros" && !selectedPlayer && <Field label="Código de playero"><input autoComplete="username" value={credentials.code} onChange={(e) => setCredentials((current) => ({ ...current, code: e.target.value }))} placeholder="Ingresá tu código" required /></Field>}
-      <Field label="Contraseña"><input type="password" autoComplete="current-password" value={credentials.password} onChange={(e) => setCredentials((current) => ({ ...current, password: e.target.value }))} placeholder="Ingresá tu contraseña" required /></Field>
-      <button className="button button-primary button-wide" disabled={busy}>{busy ? "Verificando…" : "Ingresar"}<Icon name="arrow" /></button>
-    </form><p className="login-footnote">YPF · San Cristóbal <span>•</span> Acceso exclusivo</p></section></main>;
+      {role === "playeros" && selectedPlayer && <Field label="Código de operario"><input value={credentials.code} readOnly aria-readonly="true" /></Field>}
+      {(role === "admin" || role === "bases" || (role === "playeros" && playerPinMode === "password") || pinSetup) && <Field label={pinSetup ? "Contraseña actual (solo para el primer ingreso)" : "Contraseña"}><input type="password" autoComplete="current-password" value={credentials.password} onChange={(e) => setCredentials((current) => ({ ...current, password: e.target.value }))} placeholder={pinSetup ? "Ingresá tu contraseña actual" : "Ingresá tu contraseña"} required /></Field>}
+      {(pinSetup || pinLogin) && <Field label="PIN de 4 dígitos"><input type="text" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="••••" required /></Field>}
+      {pinSetup && <Field label="Repetir PIN"><input type="text" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={repeatPin} onChange={(e) => setRepeatPin(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="••••" required /></Field>}
+      <button className="button button-primary button-wide" disabled={busy || checkingPinMode}>{busy ? "Verificando…" : pinSetup ? "Guardar PIN y entrar" : "Ingresar"}<Icon name="arrow" /></button>
+    </form>}
+    <p className="login-footnote">YPF · San Cristóbal <span>•</span> Acceso exclusivo</p></section></main>;
 }
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return <label className="field"><span>{label}</span>{children}</label>;
+}
+
+function PinChangeDialog({ form, setForm, notice, busy, onSubmit, onClose }: {
+  form: { currentPin: string; newPin: string; repeatPin: string };
+  setForm: React.Dispatch<React.SetStateAction<{ currentPin: string; newPin: string; repeatPin: string }>>;
+  notice: { type: "success" | "error"; text: string } | null;
+  busy: boolean;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onClose: () => void;
+}) {
+  return <div className="overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose(); }}><section className="detail-modal user-form-modal" role="dialog" aria-modal="true" aria-labelledby="change-pin-title">
+    <div className="modal-heading"><div><span className="eyebrow">SEGURIDAD DEL PERFIL</span><h2 id="change-pin-title">Cambiar PIN</h2></div><button className="icon-button" onClick={onClose} disabled={busy} aria-label="Cerrar">×</button></div>
+    <p className="load-confirm-copy">Ingresá tu PIN actual y elegí uno nuevo de exactamente 4 números.</p>
+    <form className="user-form" onSubmit={onSubmit}>
+      <Field label="PIN actual"><input type="text" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={form.currentPin} onChange={(event) => setForm((current) => ({ ...current, currentPin: event.target.value.replace(/\D/g, "").slice(0, 4) }))} required /></Field>
+      <Field label="PIN nuevo"><input type="text" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={form.newPin} onChange={(event) => setForm((current) => ({ ...current, newPin: event.target.value.replace(/\D/g, "").slice(0, 4) }))} required /></Field>
+      <Field label="Repetir PIN nuevo"><input type="text" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={form.repeatPin} onChange={(event) => setForm((current) => ({ ...current, repeatPin: event.target.value.replace(/\D/g, "").slice(0, 4) }))} required /></Field>
+      {notice && <div className={`notice ${notice.type}`} role="alert"><span>{notice.type === "success" ? "✓" : "!"}</span>{notice.text}</div>}
+      <div className="load-confirm-actions"><button type="button" className="button button-quiet" onClick={onClose} disabled={busy}>Cancelar</button><button className="button button-primary" disabled={busy}>{busy ? "Guardando…" : "Guardar PIN"}</button></div>
+    </form>
+  </section></div>;
 }
 
 function StatCard({ label, value, tone, icon, hint = "vales en el sistema" }: { label: string; value: number; tone: string; icon: "ticket" | "clock" | "check"; hint?: string }) {
