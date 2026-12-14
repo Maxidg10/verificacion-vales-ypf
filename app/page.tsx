@@ -1,6 +1,6 @@
 ﻿"use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import * as XLSX from "xlsx";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
@@ -21,7 +21,7 @@ type Vale = {
   fecha_carga?: string;
 };
 type Operario = { nombre: string; debe_cambiar_clave?: boolean };
-type PlayerProfile = { codigo: string; nombre: string };
+type PlayerProfile = { codigo: string; nombre: string; pinMode?: "password" | "setup" | "pin" };
 type PlayerPinMode = "password" | "setup" | "pin" | "loading" | "error";
 type Screen = "resumen" | "vales" | "usuarios" | "clave";
 type ManagedUser = { id: string; codigo: string; nombre: string; email: string; debe_cambiar_clave: boolean; pin_habilitado: boolean; pin_configurado: boolean; activo: boolean };
@@ -34,6 +34,7 @@ const profileInfo: Record<Role, { title: string; description: string; initials: 
 
 const adminEmail = "maxudiaz14@gmail.com";
 const basesEmail = "maxudiaz14+basesysoluciones@gmail.com";
+const PLAYER_PROFILE_PIN_CACHE_MS = 60_000;
 
 function displayDate(value?: string) {
   if (!value) return "—";
@@ -110,6 +111,9 @@ export default function Home() {
   const [playerProfiles, setPlayerProfiles] = useState<PlayerProfile[]>([]);
   const [playerProfilesLoading, setPlayerProfilesLoading] = useState(false);
   const [playerProfilesError, setPlayerProfilesError] = useState("");
+  const playerProfilesRequest = useRef<Promise<void> | null>(null);
+  const playerProfilesLoaded = useRef(false);
+  const playerProfilesLoadedAt = useRef(0);
   const [selectedPlayer, setSelectedPlayer] = useState<PlayerProfile | null>(null);
   const [playerPinMode, setPlayerPinMode] = useState<PlayerPinMode>("password");
   const [pin, setPin] = useState("");
@@ -172,6 +176,33 @@ export default function Home() {
     setVales((data || []) as Vale[]);
   }, [supabase]);
 
+  const loadPlayerProfiles = useCallback(() => {
+    if (playerProfilesLoaded.current) return Promise.resolve();
+    if (playerProfilesRequest.current) return playerProfilesRequest.current;
+
+    setPlayerProfilesLoading(true);
+    setPlayerProfilesError("");
+    const request = fetch("/api/playeros/perfiles", { cache: "no-store" })
+      .then(async (response) => {
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "No se pudo cargar la lista de playeros.");
+        setPlayerProfiles((result.perfiles || []) as PlayerProfile[]);
+        playerProfilesLoaded.current = true;
+        playerProfilesLoadedAt.current = Date.now();
+      })
+      .catch((error) => {
+        setPlayerProfilesError(errorMessage(error));
+        throw error;
+      })
+      .finally(() => {
+        setPlayerProfilesLoading(false);
+        playerProfilesRequest.current = null;
+      });
+
+    playerProfilesRequest.current = request;
+    return request;
+  }, []);
+
   const enterRole = useCallback(async (nextRole: Role) => {
     setRole(nextRole);
     setAuthenticated(true);
@@ -191,7 +222,11 @@ export default function Home() {
     let active = true;
     const restoreSession = async () => {
       const { data: { session } } = await supabase.auth.getSession();
-      if (!active || !session?.user.email) return;
+      if (!active) return;
+      if (!session?.user.email) {
+        void loadPlayerProfiles().catch(() => undefined);
+        return;
+      }
       try {
         if (session.user.email.toLowerCase() === basesEmail) {
           await enterRole("bases");
@@ -214,6 +249,7 @@ export default function Home() {
               setSelectedPlayer(null);
               setAuthenticated(false);
               setRole(null);
+              void loadPlayerProfiles().catch(() => undefined);
             }
             return;
           }
@@ -226,32 +262,18 @@ export default function Home() {
         if (active) {
           setAuthenticated(false);
           setRole(null);
+          void loadPlayerProfiles().catch(() => undefined);
         }
       }
     };
     void restoreSession();
     return () => { active = false; };
-  }, [enterRole, supabase]);
+  }, [enterRole, loadPlayerProfiles, supabase]);
 
   useEffect(() => {
     if (role !== "playeros" || authenticated) return;
-    let active = true;
-    setPlayerProfilesLoading(true);
-    setPlayerProfilesError("");
-    void fetch("/api/playeros/perfiles", { cache: "no-store" })
-      .then(async (response) => {
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || "No se pudo cargar la lista de playeros.");
-        if (active) setPlayerProfiles((result.perfiles || []) as PlayerProfile[]);
-      })
-      .catch((error) => {
-        if (active) setPlayerProfilesError(errorMessage(error));
-      })
-      .finally(() => {
-        if (active) setPlayerProfilesLoading(false);
-      });
-    return () => { active = false; };
-  }, [authenticated, role]);
+    void loadPlayerProfiles().catch(() => undefined);
+  }, [authenticated, loadPlayerProfiles, role]);
 
   useEffect(() => {
     if (role !== "admin" || !authenticated) return;
@@ -263,11 +285,17 @@ export default function Home() {
 
   async function selectPlayer(profile: PlayerProfile) {
     setSelectedPlayer(profile);
-    setPlayerPinMode("loading");
     setPin("");
     setRepeatPin("");
     setCredentials((current) => ({ ...current, code: profile.codigo, password: "" }));
     setNotice(null);
+    const pinStatusIsFresh = profile.pinMode && Date.now() - playerProfilesLoadedAt.current < PLAYER_PROFILE_PIN_CACHE_MS;
+    if (pinStatusIsFresh) {
+      setPlayerPinMode(profile.pinMode!);
+      return;
+    }
+
+    setPlayerPinMode("loading");
     try {
       const response = await fetch(`/api/playeros/pin/status?codigo=${encodeURIComponent(profile.codigo)}`, { cache: "no-store" });
       const result = await response.json();
@@ -607,7 +635,7 @@ export default function Home() {
   }
 
   if (role === "playeros" && !authenticated && !selectedPlayer) {
-    return <PlayerProfilePicker profiles={playerProfiles} loading={playerProfilesLoading} error={playerProfilesError} onSelect={(profile) => { void selectPlayer(profile); }} onBack={() => { setRole(null); setPlayerProfiles([]); setPlayerPinMode("password"); setNotice(null); }} />;
+    return <PlayerProfilePicker profiles={playerProfiles} loading={playerProfilesLoading} error={playerProfilesError} onSelect={(profile) => { void selectPlayer(profile); }} onBack={() => { setRole(null); setPlayerPinMode("password"); setNotice(null); }} />;
   }
 
   if (role && !authenticated) {
@@ -924,15 +952,15 @@ function LoginCard({ role, selectedPlayer, playerPinMode, pin, setPin, repeatPin
     {checkingPinMode ? <div className="users-loading">Verificando modo de acceso…</div> : pinModeError ? null : <form className="login-form" onSubmit={onSubmit}>
       {role === "bases" && <Field label="Usuario"><input autoComplete="username" value={credentials.username} onChange={(e) => setCredentials((current) => ({ ...current, username: e.target.value }))} placeholder="basesysoluciones" required /></Field>}
       {(role === "admin" || role === "bases" || (role === "playeros" && playerPinMode === "password") || pinSetup) && <Field label={pinSetup ? "Contraseña actual (solo para el primer ingreso)" : "Contraseña"}><input type="password" autoComplete="current-password" value={credentials.password} onChange={(e) => setCredentials((current) => ({ ...current, password: e.target.value }))} placeholder={pinSetup ? "Ingresá tu contraseña actual" : "Ingresá tu contraseña"} required /></Field>}
-      {(pinSetup || pinLogin) && <Field label="PIN de 4 dígitos"><input type="password" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="••••" required /></Field>}
-      {pinSetup && <Field label="Repetir PIN"><input type="password" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={repeatPin} onChange={(e) => setRepeatPin(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="••••" required /></Field>}
+      {(pinSetup || pinLogin) && <Field label="PIN de 4 dígitos" className="pin-entry-field"><input type="password" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" autoFocus={pinLogin} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="••••" required /></Field>}
+      {pinSetup && <Field label="Repetir PIN" className="pin-entry-field"><input type="password" inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={repeatPin} onChange={(e) => setRepeatPin(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="••••" required /></Field>}
       <button className="button button-primary button-wide" disabled={busy || checkingPinMode}>{busy ? "Verificando…" : pinSetup ? "Guardar PIN y entrar" : "Ingresar"}<Icon name="arrow" /></button>
     </form>}
     <p className="login-footnote">YPF · San Cristóbal <span>•</span> Acceso exclusivo</p></section></main>;
 }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return <label className="field"><span>{label}</span>{children}</label>;
+function Field({ label, children, className }: { label: string; children: React.ReactNode; className?: string }) {
+  return <label className={["field", className].filter(Boolean).join(" ")}><span>{label}</span>{children}</label>;
 }
 
 function PinChangeDialog({ form, setForm, notice, busy, onSubmit, onClose }: {
