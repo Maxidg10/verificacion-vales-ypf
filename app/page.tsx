@@ -25,6 +25,7 @@ type PlayerProfile = { codigo: string; nombre: string; pinMode?: "password" | "s
 type PlayerPinMode = "password" | "setup" | "pin" | "loading" | "error";
 type Screen = "resumen" | "vales" | "usuarios" | "clave";
 type ManagedUser = { id: string; codigo: string; nombre: string; email: string; debe_cambiar_clave: boolean; pin_habilitado: boolean; pin_configurado: boolean; activo: boolean };
+type ExportPeriod = "today" | "week" | "all";
 
 const profileInfo: Record<Role, { title: string; description: string; initials: string; icon: "building" | "fuel" | "admin" }> = {
   bases: { title: "Bases y Soluciones", description: "Emisión y seguimiento de vales", initials: "BS", icon: "building" },
@@ -687,7 +688,7 @@ export default function Home() {
           {role === "playeros" && needsPassword ? null : role === "bases" ? (
             screen === "resumen" ? <BasesDashboard vales={vales} busy={busy} onCreate={createVale} onOpenList={() => navigateTo("vales")} /> : <ValeList vales={filteredVales} query={query} setQuery={setQuery} onSelect={setSelectedVale} emptyText="Todavía no hay vales registrados." />
           ) : role === "admin" ? (
-            screen === "usuarios" ? <AdminUsers /> : screen === "clave" ? <AdminPasswordChange /> : screen === "resumen" ? <AdminDashboard vales={vales} onOpenList={() => navigateTo("vales")} /> : <AdminValeList vales={filteredVales} query={query} setQuery={setQuery} />
+            screen === "usuarios" ? <AdminUsers /> : screen === "clave" ? <AdminPasswordChange /> : screen === "resumen" ? <AdminDashboard vales={vales} onOpenList={() => navigateTo("vales")} /> : <AdminValeList vales={filteredVales} exportVales={vales} query={query} setQuery={setQuery} onExport={(period) => downloadLoadedValesExcel(vales, period)} />
           ) : (
             <PlayerDashboard valeNumber={valeNumber} setValeNumber={setValeNumber} busy={busy} onSubmit={consultVale} result={resultVale} alreadyUsed={alreadyUsed} canLoad={Boolean(pendingVale) && !alreadyUsed} onLoad={() => void loadVale()} onReset={() => { setResultVale(null); setPendingVale(null); setValeNumber(""); setNotice(null); }} />
           )}
@@ -1061,20 +1062,40 @@ function AdminDashboard({ vales, onOpenList }: { vales: Vale[]; onOpenList: () =
   </div>;
 }
 
-function AdminValeList({ vales, query, setQuery }: { vales: Vale[]; query: string; setQuery: (value: string) => void }) {
+function AdminValeList({ vales, exportVales, query, setQuery, onExport }: { vales: Vale[]; exportVales: Vale[]; query: string; setQuery: (value: string) => void; onExport: (period: ExportPeriod) => void }) {
   const [dateFilter, setDateFilter] = useState("");
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportPeriod, setExportPeriod] = useState<ExportPeriod | null>(null);
+  const loadedCount = exportVales.filter(isLoadedVale).length;
+  const exportCounts: Record<ExportPeriod, number> = {
+    today: getLoadedValesForPeriod(exportVales, "today").length,
+    week: getLoadedValesForPeriod(exportVales, "week").length,
+    all: loadedCount,
+  };
   const visibleVales = dateFilter
     ? vales.filter((vale) => buenosAiresDate(vale.fecha_carga) === dateFilter)
     : vales;
+  const closeExportModal = () => {
+    setExportModalOpen(false);
+    setExportPeriod(null);
+  };
+  const confirmExport = () => {
+    if (!exportPeriod || exportCounts[exportPeriod] === 0) return;
+    onExport(exportPeriod);
+    closeExportModal();
+  };
 
-  return <section className="content-card list-card">
-    <div className="section-heading list-heading"><div><h2>Historial de vales</h2><p>{visibleVales.length} {visibleVales.length === 1 ? "resultado" : "resultados"}</p></div><div className="history-filters"><label className="search-box"><Icon name="search" /><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Número o nombre de playero…" /></label><label className="date-search"><span>Fecha de carga</span><input aria-label="Filtrar por fecha de carga" type="date" value={dateFilter} onChange={(event) => setDateFilter(event.target.value)} /></label></div></div>
-    {visibleVales.length ? <AdminValeRows vales={visibleVales} /> : <EmptyState title={query || dateFilter ? "Sin coincidencias" : "Todavía no hay vales"} description={query || dateFilter ? "Probá con otro número, playero o fecha de carga." : "Los números aparecerán acá cuando se registren."} />}
-  </section>;
+  return <>
+    <section className="content-card list-card">
+      <div className="section-heading list-heading"><div><h2>Historial de vales</h2><p>{visibleVales.length} {visibleVales.length === 1 ? "resultado" : "resultados"}</p></div><div className="history-filters"><label className="search-box"><Icon name="search" /><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Número o nombre de playero…" /></label><label className="date-search"><span>Fecha de carga</span><input aria-label="Filtrar por fecha de carga" type="date" value={dateFilter} onChange={(event) => setDateFilter(event.target.value)} /></label><button type="button" className="button button-quiet export-excel-button" onClick={() => { setExportPeriod(null); setExportModalOpen(true); }} disabled={!loadedCount} title={loadedCount ? "Elegir período para descargar" : "Todavía no hay vales cargados"}><Icon name="download" />Descargar Excel{loadedCount ? ` (${loadedCount})` : ""}</button></div></div>
+      {visibleVales.length ? <AdminValeRows vales={visibleVales} /> : <EmptyState title={query || dateFilter ? "Sin coincidencias" : "Todavía no hay vales"} description={query || dateFilter ? "Probá con otro número, playero o fecha de carga." : "Los números aparecerán acá cuando se registren."} />}
+    </section>
+    {exportModalOpen && <div className="overlay export-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeExportModal(); }}><section className="detail-modal export-modal" role="dialog" aria-modal="true" aria-labelledby="export-modal-title"><div className="modal-heading"><div><span className="eyebrow">EXPORTAR HISTORIAL</span><h2 id="export-modal-title">Elegí el período</h2></div><button type="button" className="icon-button" onClick={closeExportModal} aria-label="Cerrar">×</button></div><p className="export-modal-copy">El Excel incluirá únicamente los vales cargados en el período seleccionado.</p><div className="export-period-options" role="radiogroup" aria-label="Período de vales a exportar">{(["today", "week", "all"] as const).map((period) => <button key={period} type="button" role="radio" aria-checked={exportPeriod === period} className={`export-period-option${exportPeriod === period ? " selected" : ""}`} onClick={() => setExportPeriod(period)}><span className="export-period-radio" aria-hidden="true">{exportPeriod === period ? <i /> : null}</span><span className="export-period-label"><strong>{period === "today" ? "Hoy" : period === "week" ? "Esta semana" : "Todos los vales"}</strong><small>{period === "week" ? "De lunes a domingo" : period === "all" ? "Historial completo" : "Cargas de hoy"}</small></span><span className="export-period-count">{exportCounts[period]}</span></button>)}</div>{exportPeriod && exportCounts[exportPeriod] === 0 && <p className="export-empty-period" role="status">No hay vales cargados en este período.</p>}<div className="load-confirm-actions export-modal-actions"><button type="button" className="button button-quiet" onClick={closeExportModal}>Cancelar</button><button type="button" className="button button-primary" onClick={confirmExport} disabled={!exportPeriod || exportCounts[exportPeriod] === 0}><Icon name="download" />Descargar Excel</button></div></section></div>}
+  </>;
 }
 
 function AdminValeRows({ vales }: { vales: Vale[] }) {
-  return <div className="vale-table-wrap"><table className="vale-table"><thead><tr><th>Número de vale</th><th>Disponibilidad</th><th>Playero</th><th>Fecha y hora</th></tr></thead><tbody>
+  return <div className="vale-table-wrap"><table className="vale-table admin-history-table"><thead><tr><th>Número de vale</th><th>Disponibilidad</th><th>Playero</th><th>Fecha y hora</th></tr></thead><tbody>
     {vales.map((vale, index) => <tr key={`${vale.numero_vale || "vale"}-${index}`}><td><strong>#{vale.numero_vale || "—"}</strong></td><td><StatusBadge status={vale.estado} /></td><td>{vale.playero || <span className="muted">—</span>}</td><td>{displayDate(vale.fecha_carga)}</td></tr>)}
   </tbody></table></div>;
 }
@@ -1083,35 +1104,61 @@ function isLoadedVale(vale: Vale) {
   return vale.estado?.toLowerCase() === "utilizado" || Boolean(vale.playero) || Boolean(vale.fecha_carga);
 }
 
-function downloadLoadedValesExcel(vales: Vale[]) {
-  const loadedVales = vales.filter(isLoadedVale).sort((a, b) => new Date(b.fecha_carga || 0).getTime() - new Date(a.fecha_carga || 0).getTime());
+function buenosAiresWeekRange(value = new Date()) {
+  const today = buenosAiresDate(value.toISOString());
+  const [year, month, day] = today.split("-").map(Number);
+  const monday = new Date(Date.UTC(year, month - 1, day));
+  const weekday = monday.getUTCDay() || 7;
+  monday.setUTCDate(monday.getUTCDate() - weekday + 1);
+  const sunday = new Date(monday);
+  sunday.setUTCDate(monday.getUTCDate() + 6);
+  return { start: monday.toISOString().slice(0, 10), end: sunday.toISOString().slice(0, 10) };
+}
+
+function getLoadedValesForPeriod(vales: Vale[], period: ExportPeriod, value = new Date()) {
+  const loadedVales = vales.filter(isLoadedVale);
+  if (period === "today") {
+    const today = buenosAiresDate(value.toISOString());
+    return loadedVales.filter((vale) => buenosAiresDate(vale.fecha_carga) === today)
+      .sort((a, b) => new Date(b.fecha_carga || 0).getTime() - new Date(a.fecha_carga || 0).getTime());
+  }
+  if (period === "week") {
+    const { start, end } = buenosAiresWeekRange(value);
+    return loadedVales.filter((vale) => {
+      const date = buenosAiresDate(vale.fecha_carga);
+      return date >= start && date <= end;
+    }).sort((a, b) => new Date(b.fecha_carga || 0).getTime() - new Date(a.fecha_carga || 0).getTime());
+  }
+  return loadedVales.sort((a, b) => new Date(b.fecha_carga || 0).getTime() - new Date(a.fecha_carga || 0).getTime());
+}
+
+function downloadLoadedValesExcel(vales: Vale[], period: ExportPeriod) {
+  const loadedVales = getLoadedValesForPeriod(vales, period);
+  const weekRange = buenosAiresWeekRange();
+  const periodLabel = period === "today" ? "Hoy" : period === "week" ? `Esta semana (${weekRange.start} al ${weekRange.end})` : "Todos los vales";
   const rows: (string | number)[][] = [
     ["Historial de vales cargados por playeros"],
-    ["Generado el", new Date().toLocaleString("es-AR")],
+    ["Período", periodLabel],
+    ["Generado el", displayDate(new Date().toISOString())],
     [],
-    ["N\u00famero de vale", "Estado", "Tipo de combustible", "Litros autorizados", "Tanque lleno", "Patente", "Veh\u00edculo / modelo", "Conductor", "Playero", "Fecha de emisi\u00f3n", "Fecha de carga"],
+    ["N\u00famero de vale", "Playero que realiz\u00f3 la carga", "Fecha y hora de carga"],
     ...loadedVales.map((vale) => [
-      vale.numero_vale ?? "",
-      vale.estado || "",
-      vale.tipo_combustible || "",
-      vale.tanque_lleno ? "Tanque lleno" : vale.litros_autorizados ?? "",
-      vale.tanque_lleno ? "S\u00ed" : "No",
-      vale.patente || "",
-      vale.vehiculo || "",
-      vale.conductor || "",
+      vale.numero_vale == null ? "" : String(vale.numero_vale),
       vale.playero || "",
-      vale.fecha_emision ? displayDate(vale.fecha_emision) : "",
       vale.fecha_carga ? displayDate(vale.fecha_carga) : "",
     ]),
   ];
   const worksheet = XLSX.utils.aoa_to_sheet(rows);
-  worksheet["!cols"] = [{ wch: 17 }, { wch: 15 }, { wch: 24 }, { wch: 20 }, { wch: 14 }, { wch: 14 }, { wch: 24 }, { wch: 26 }, { wch: 24 }, { wch: 22 }, { wch: 22 }];
-  worksheet["!autofilter"] = { ref: "A4:K" + (4 + loadedVales.length) };
+  worksheet["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 2 } }];
+  worksheet["!cols"] = [{ wch: 20 }, { wch: 38 }, { wch: 27 }];
+  worksheet["!rows"] = [{ hpt: 28 }, { hpt: 20 }, { hpt: 20 }, { hpt: 8 }, { hpt: 24 }];
+  worksheet["!autofilter"] = { ref: "A5:C" + Math.max(5, 5 + loadedVales.length) };
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, "Vales cargados");
   const now = new Date();
-  const dateStamp = String(now.getFullYear()) + String(now.getMonth() + 1).padStart(2, "0") + String(now.getDate()).padStart(2, "0");
-  XLSX.writeFile(workbook, "vales_cargados_" + dateStamp + ".xlsx");
+  const dateStamp = buenosAiresDate(now.toISOString()).replace(/-/g, "");
+  const periodSuffix = period === "week" ? `semana_${weekRange.start.replace(/-/g, "")}_${weekRange.end.replace(/-/g, "")}` : period === "today" ? "hoy" : "todos";
+  XLSX.writeFile(workbook, `vales_cargados_${periodSuffix}_${dateStamp}.xlsx`);
 }
 
 function ValeList({ vales, exportVales, query, setQuery, onSelect, onExport, emptyText, isAdmin = false }: { vales: Vale[]; exportVales?: Vale[]; query: string; setQuery: (value: string) => void; onSelect: (vale: Vale) => void; onExport?: () => void; emptyText: string; isAdmin?: boolean }) {
