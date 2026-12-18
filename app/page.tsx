@@ -128,6 +128,8 @@ export default function Home() {
   const [notice, setNotice] = useState<{ type: "success" | "error" | "info"; text: string } | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [vales, setVales] = useState<Vale[]>([]);
+  const [adminAutoRefresh, setAdminAutoRefresh] = useState(true);
+  const adminRequestInFlight = useRef<Promise<void> | null>(null);
   const [query, setQuery] = useState("");
   const [selectedVale, setSelectedVale] = useState<Vale | null>(null);
   const [pendingVale, setPendingVale] = useState<Vale | null>(null);
@@ -162,19 +164,27 @@ export default function Home() {
   }, [supabase]);
 
   const loadAdmin = useCallback(async () => {
-    const { data: { session } } = await supabase.auth.getSession();
-    const response = await fetch("/api/admin/vales", {
-      headers: { Authorization: `Bearer ${session?.access_token || ""}` },
-      cache: "no-store",
-    });
-    const result = await response.json();
-    if (response.ok) {
+    if (adminRequestInFlight.current) return adminRequestInFlight.current;
+    const request = (async () => {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) throw new Error("La sesi?n de Administraci?n venci?. Volv? a iniciar sesi?n.");
+      const response = await fetch("/api/admin/vales", {
+        headers: { Authorization: `Bearer ${session.access_token}` },
+        cache: "no-store",
+      });
+      const result = await response.json().catch(() => ({})) as { vales?: Vale[]; error?: string };
+      if (!response.ok) {
+        const message = response.status === 401
+          ? "La sesi?n de Administraci?n venci?. Volv? a iniciar sesi?n."
+          : response.status === 403
+            ? "Esta cuenta no tiene acceso al historial administrativo."
+            : result.error || "No se pudo cargar el historial de vales.";
+        throw new Error(message);
+      }
       setVales((result.vales || []) as Vale[]);
-      return;
-    }
-    const { data, error } = await supabase.rpc("historial_vales_completo");
-    if (error) throw new Error(result.error || errorMessage(error));
-    setVales((data || []) as Vale[]);
+    })().finally(() => { adminRequestInFlight.current = null; });
+    adminRequestInFlight.current = request;
+    return request;
   }, [supabase]);
 
   const loadPlayerProfiles = useCallback(() => {
@@ -210,11 +220,13 @@ export default function Home() {
     setScreen("resumen");
     setPreviousScreen(null);
     setNotice(null);
+    if (nextRole === "admin") setAdminAutoRefresh(true);
     setQuery("");
     try {
       if (nextRole === "bases") await loadBases();
       if (nextRole === "admin") await loadAdmin();
     } catch (error) {
+      if (nextRole === "admin") setAdminAutoRefresh(false);
       setNotice({ type: "error", text: `No se pudieron cargar los datos: ${errorMessage(error)}` });
     }
   }, [loadAdmin, loadBases]);
@@ -277,12 +289,21 @@ export default function Home() {
   }, [authenticated, loadPlayerProfiles, role]);
 
   useEffect(() => {
-    if (role !== "admin" || !authenticated) return;
-    const timer = window.setInterval(() => {
-      void loadAdmin().catch((error) => setNotice({ type: "error", text: `No se pudo actualizar el historial: ${errorMessage(error)}` }));
-    }, 10000);
-    return () => window.clearInterval(timer);
-  }, [authenticated, loadAdmin, role]);
+    if (role !== "admin" || !authenticated || !adminAutoRefresh) return;
+    const refreshIfVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      void loadAdmin().catch((error) => {
+        setAdminAutoRefresh(false);
+        setNotice({ type: "error", text: `Se paus? la actualizaci?n autom?tica: ${errorMessage(error)}. Us? ?Actualizar? para reintentar.` });
+      });
+    };
+    const timer = window.setInterval(refreshIfVisible, 30000);
+    document.addEventListener("visibilitychange", refreshIfVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshIfVisible);
+    };
+  }, [adminAutoRefresh, authenticated, loadAdmin, role]);
 
   async function selectPlayer(profile: PlayerProfile) {
     setSelectedPlayer(profile);
@@ -471,8 +492,12 @@ export default function Home() {
   async function refreshVales() {
     try {
       if (role === "bases") await loadBases();
-      if (role === "admin") await loadAdmin();
+      if (role === "admin") {
+        await loadAdmin();
+        setAdminAutoRefresh(true);
+      }
     } catch (error) {
+      if (role === "admin") setAdminAutoRefresh(false);
       setNotice({ type: "error", text: `No se pudo actualizar la lista: ${errorMessage(error)}` });
     }
   }

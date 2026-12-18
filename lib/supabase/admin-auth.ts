@@ -4,7 +4,7 @@ import type { NextRequest } from "next/server";
 const ADMIN_EMAIL = "maxudiaz14@gmail.com";
 
 type AdminAuthResult =
-  | { ok: true; user: User; admin: SupabaseClient }
+  | { ok: true; user: User; admin: SupabaseClient; caller: SupabaseClient }
   | { ok: false; status: number; message: string };
 
 export async function requireAdmin(request: NextRequest): Promise<AdminAuthResult> {
@@ -28,8 +28,14 @@ export async function requireAdmin(request: NextRequest): Promise<AdminAuthResul
     return { ok: false, status: 403, message: "Acceso exclusivo para Administración YPF." };
   }
 
+  // Reuse the authenticated user's JWT for the RPC so PostgreSQL evaluates
+  // SECURITY INVOKER and the existing authenticated RLS policies apply.
+  const caller = createClient(url, publishableKey, {
+    global: { headers: { Authorization: `Bearer ${accessToken}` } },
+    auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
+  });
   const admin = createClient(url, secretKey, {
     auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
   });
-  return { ok: true, user: data.user, admin };
+  return { ok: true, user: data.user, admin, caller };
 }
